@@ -158,13 +158,25 @@ func (s *Service) run(parent context.Context, req Request) {
 }
 
 func (s *Service) sendVideo(ctx context.Context, req Request, got Downloaded) {
-	id, err := s.tg.SendVideo(ctx, req.ChatID, req.ReplyTo, got.VideoPath, got.Width, got.Height, got.Duration)
-	if err != nil {
-		s.fail(ctx, req, fmt.Errorf("video was not sent: %w", err))
-		return
+	id := 0
+	if req.Placeholder != 0 {
+		// Плейсхолдер превращается в видео на месте: без новых сообщений и удалений.
+		if err := s.tg.EditVideo(ctx, req.ChatID, req.Placeholder, got.VideoPath, got.Width, got.Height, got.Duration); err == nil {
+			id = req.Placeholder
+		} else {
+			s.logger.Printf("media: плейсхолдер не заменён видео: %v", err)
+		}
 	}
 
-	s.removePlaceholder(ctx, req)
+	if id == 0 {
+		sent, err := s.tg.SendVideo(ctx, req.ChatID, req.ReplyTo, got.VideoPath, got.Width, got.Height, got.Duration)
+		if err != nil {
+			s.fail(ctx, req, fmt.Errorf("video was not sent: %w", err))
+			return
+		}
+		id = sent
+		s.removePlaceholder(ctx, req)
+	}
 
 	if s.video == nil {
 		return
@@ -175,6 +187,19 @@ func (s *Service) sendVideo(ctx context.Context, req Request, got Downloaded) {
 }
 
 func (s *Service) sendPhotos(ctx context.Context, req Request, got Downloaded) {
+	if req.Placeholder != 0 && len(got.ImagePaths) == 1 {
+		if err := s.tg.EditPhoto(ctx, req.ChatID, req.Placeholder, got.ImagePaths[0]); err == nil {
+			if s.photo != nil {
+				if err := s.photo.BindGroup(ctx, req.URL, got.ImagePaths, req.ChatID, []int{req.Placeholder}); err != nil {
+					s.logger.Printf("media: копии фото не сохранены: %v", err)
+				}
+			}
+			return
+		} else {
+			s.logger.Printf("media: плейсхолдер не заменён фото: %v", err)
+		}
+	}
+
 	ids, err := s.tg.SendPhotos(ctx, req.ChatID, req.ReplyTo, got.ImagePaths)
 	if err != nil {
 		s.fail(ctx, req, fmt.Errorf("photos were not sent: %w", err))

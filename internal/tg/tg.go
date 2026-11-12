@@ -306,6 +306,61 @@ func (c *Client) SendVideo(ctx context.Context, chatID int64, replyTo int, path 
 	return msg.ID, nil
 }
 
+// EditVideo заменяет текст или медиа сообщения скачанным видео: плейсхолдер
+// «Downloading…» превращается в само видео, новых сообщений не появляется.
+func (c *Client) EditVideo(ctx context.Context, chatID int64, messageID int, path string, width, height, duration int) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("opening video: %w", err)
+	}
+	defer file.Close()
+
+	params := &bot.EditMessageMediaParams{
+		ChatID:    chatID,
+		MessageID: messageID,
+		Media: &models.InputMediaVideo{
+			Media:             "attach://video" + filepath.Ext(path),
+			MediaAttachment:   file,
+			Width:             width,
+			Height:            height,
+			Duration:          duration,
+			SupportsStreaming: true,
+		},
+	}
+
+	if _, err := c.api.EditMessageMedia(ctx, params); err != nil {
+		return err
+	}
+
+	c.edited(chatID, messageID, "[video]")
+	return nil
+}
+
+// EditPhoto заменяет текст или медиа сообщения одной картинкой.
+func (c *Client) EditPhoto(ctx context.Context, chatID int64, messageID int, path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("opening photo: %w", err)
+	}
+	defer file.Close()
+
+	params := &bot.EditMessageMediaParams{
+		ChatID:    chatID,
+		MessageID: messageID,
+		Media: &models.InputMediaPhoto{
+			Media:           "attach://photo" + filepath.Ext(path),
+			MediaAttachment: file,
+		},
+	}
+
+	if _, err := c.api.EditMessageMedia(ctx, params); err != nil {
+		return err
+	}
+
+	c.edited(chatID, messageID, "[photo]")
+	return nil
+}
+
 // SendPhotos отправляет фото альбомами до 10 штук и возвращает все id.
 func (c *Client) SendPhotos(ctx context.Context, chatID int64, replyTo int, paths []string) ([]int, error) {
 	var ids []int
