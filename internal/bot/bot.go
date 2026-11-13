@@ -100,10 +100,11 @@ func (b *Bot) Handle(ctx context.Context, msg *models.Message) {
 		b.digest(ctx, msg, argument)
 		return
 	case "open", "ask":
-		if strings.TrimSpace(argument) == "" {
+		if strings.TrimSpace(argument) == "" && messageText(msg.ReplyToMessage) == "" {
 			b.send(ctx, msg, "Ask a question: <code>open what's new in Go 1.27</code>")
 			return
 		}
+		// Без аргумента, но с реплаем — отвечаем на сообщение, на которое ответили.
 		b.answer(ctx, msg, argument)
 		return
 	}
