@@ -268,7 +268,8 @@ func (b *Bot) continueSession(ctx context.Context, msg *models.Message, text str
 // Статус обновляется по событиям pi: что агент читает, правит и запускает.
 // Возвращает false, если прогон провалился.
 func (b *Bot) agentRun(ctx context.Context, msg *models.Message, run func(harness.ProgressFunc) (harness.Reply, error)) bool {
-	b.deps.TG.Typing(ctx, msg.Chat.ID)
+	stopTyping := b.deps.TG.Typing(ctx, msg.Chat.ID)
+	defer stopTyping()
 	placeholder := b.sendStatus(ctx, msg, "⏳ Working…")
 
 	status := newRunStatus(ctx, b, msg.Chat.ID, placeholder)
@@ -309,7 +310,7 @@ func (b *Bot) manualDeploy(ctx context.Context, msg *models.Message) {
 		return
 	}
 
-	b.deps.TG.Typing(ctx, msg.Chat.ID)
+	stopTyping := b.deps.TG.Typing(ctx, msg.Chat.ID)
 
 	ids, err := b.deps.TG.Send(ctx, msg.Chat.ID, msg.ID, "Building myself with the current changes…")
 	placeholder := 0
@@ -326,6 +327,7 @@ func (b *Bot) manualDeploy(ctx context.Context, msg *models.Message) {
 	}
 
 	go func(chatID int64, messageID int) {
+		defer stopTyping()
 		dctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
 
@@ -365,7 +367,8 @@ func (b *Bot) digest(ctx context.Context, msg *models.Message, argument string) 
 		return
 	}
 
-	b.deps.TG.Typing(ctx, msg.Chat.ID)
+	stopTyping := b.deps.TG.Typing(ctx, msg.Chat.ID)
+	defer stopTyping()
 
 	summary, err := b.deps.Digest.TextSummary(ctx, text)
 	if err != nil {
@@ -377,7 +380,8 @@ func (b *Bot) digest(ctx context.Context, msg *models.Message, argument string) 
 }
 
 func (b *Bot) digestLink(ctx context.Context, msg *models.Message, source string) {
-	b.deps.TG.Typing(ctx, msg.Chat.ID)
+	stopTyping := b.deps.TG.Typing(ctx, msg.Chat.ID)
+	defer stopTyping()
 
 	result, err := b.deps.Digest.Summary(ctx, source)
 	if err != nil {
@@ -437,7 +441,8 @@ func (b *Bot) answer(ctx context.Context, msg *models.Message, question string) 
 		question = "Ответь на последнее сообщение в этом разговоре."
 	}
 
-	b.deps.TG.Typing(ctx, msg.Chat.ID)
+	stopTyping := b.deps.TG.Typing(ctx, msg.Chat.ID)
+	defer stopTyping()
 
 	if reply := msg.ReplyToMessage; reply != nil {
 		if answer, ok := b.videoAnswer(ctx, msg, reply, question); ok {

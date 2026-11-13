@@ -25,6 +25,8 @@ const (
 	parseErrorSnippet = "can't parse entities"
 	pollTimeout       = time.Minute
 	downloadTimeout   = 2 * time.Minute
+	// Telegram гасит индикатор набора через 5 секунд, поэтому обновляем его чаще.
+	typingInterval = 4 * time.Second
 )
 
 var htmlTags = regexp.MustCompile(`<[^>]*>`)
@@ -244,9 +246,30 @@ func (c *Client) Delete(ctx context.Context, chatID int64, messageID int) error 
 	return err
 }
 
-// Typing показывает индикатор набора; ошибка не важна.
-func (c *Client) Typing(ctx context.Context, chatID int64) {
-	_, _ = c.api.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping})
+// Typing показывает индикатор набора и продлевает его, пока не вызван stop.
+// Возвращённую функцию нужно вызвать, когда ответ готов или обработчик завершился.
+func (c *Client) Typing(ctx context.Context, chatID int64) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+
+	send := func() {
+		_, _ = c.api.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionTyping})
+	}
+	send()
+
+	go func() {
+		ticker := time.NewTicker(typingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				send()
+			}
+		}
+	}()
+
+	return cancel
 }
 
 // Download скачивает файл по file_id в память.
