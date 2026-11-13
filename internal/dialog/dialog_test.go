@@ -56,3 +56,19 @@ func TestContextUnknownChat(t *testing.T) {
 		t.Error("для неизвестного чата ботом быть никто не может")
 	}
 }
+
+func TestParent(t *testing.T) {
+	store := NewStore()
+	store.Record(1, 10, 0, "корень", false)
+	store.Record(1, 11, 10, "ответ", false)
+
+	if got := store.Parent(1, 11); got != 10 {
+		t.Errorf("Parent(11) = %d, хотели 10", got)
+	}
+	if got := store.Parent(1, 10); got != 0 {
+		t.Errorf("Parent(10) = %d, хотели 0", got)
+	}
+	if got := store.Parent(99, 10); got != 0 {
+		t.Errorf("Parent для неизвестного чата = %d, хотели 0", got)
+	}
+}

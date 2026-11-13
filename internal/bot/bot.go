@@ -462,10 +462,7 @@ func (b *Bot) answer(ctx context.Context, msg *models.Message, question string) 
 		}
 	}
 
-	prompt := question
-	if history := b.deps.Dialog.Context(msg.Chat.ID, replyID(msg)); history != "" {
-		prompt = "Контекст разговора:\n" + history + "\n\nВопрос: " + question
-	}
+	prompt := b.answerPrompt(msg, question)
 
 	answer, err := b.deps.LLM.Complete(ctx, prompt)
 	if err != nil {
@@ -473,6 +470,71 @@ func (b *Bot) answer(ctx context.Context, msg *models.Message, question string) 
 		return
 	}
 	b.send(ctx, msg, answer)
+}
+
+// answerPrompt собирает промпт: сообщение-реплай отдельным блоком (его может
+// написать другой человек или бот), затем история ветки до этого реплая и вопрос.
+// Реплай не дублируется в истории: Context строится от его родителя.
+func (b *Bot) answerPrompt(msg *models.Message, question string) string {
+	var parts []string
+
+	if quoted := quotedReply(msg, b.botUsername()); quoted != "" {
+		parts = append(parts, "Сообщение, на которое ответили:\n"+quoted)
+	}
+
+	if b.deps.Dialog != nil {
+		history := b.deps.Dialog.Context(msg.Chat.ID, b.deps.Dialog.Parent(msg.Chat.ID, replyID(msg)))
+		if history != "" {
+			parts = append(parts, "Контекст разговора:\n"+history)
+		}
+	}
+
+	parts = append(parts, "Вопрос: "+question)
+	return strings.Join(parts, "\n\n")
+}
+
+// quotedReply описывает сообщение, на которое ответили, и его автора.
+func quotedReply(msg *models.Message, botUsername string) string {
+	if msg == nil || msg.ReplyToMessage == nil {
+		return ""
+	}
+
+	text := messageText(msg.ReplyToMessage)
+	if text == "" {
+		return ""
+	}
+
+	author := replyAuthor(msg.ReplyToMessage, botUsername)
+	if author == "" {
+		return text
+	}
+	return author + ": " + text
+}
+
+func replyAuthor(msg *models.Message, botUsername string) string {
+	from := msg.From
+	if from == nil {
+		return ""
+	}
+	if from.IsBot || (botUsername != "" && strings.EqualFold(from.Username, botUsername)) {
+		return "Ассистент"
+	}
+
+	name := strings.TrimSpace(from.FirstName + " " + from.LastName)
+	if name == "" {
+		name = strings.TrimSpace(from.Username)
+	}
+	if name == "" {
+		return "Пользователь"
+	}
+	return "Пользователь " + name
+}
+
+func (b *Bot) botUsername() string {
+	if b.deps.TG == nil {
+		return ""
+	}
+	return b.deps.TG.Username()
 }
 
 func (b *Bot) videoAnswer(ctx context.Context, msg, reply *models.Message, question string) (string, bool) {

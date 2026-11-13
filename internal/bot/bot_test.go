@@ -7,6 +7,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"github.com/soulfire330/superhikkabot/internal/config"
+	"github.com/soulfire330/superhikkabot/internal/dialog"
 )
 
 func TestStripMention(t *testing.T) {
@@ -138,6 +139,61 @@ func TestDevPromptKeepsReplyText(t *testing.T) {
 		if got := devPrompt(item.msg, "почини"); got != item.want {
 			t.Errorf("%s: devPrompt = %q, хотели %q", item.name, got, item.want)
 		}
+	}
+}
+
+func TestAnswerPromptQuotesReply(t *testing.T) {
+	store := dialog.NewStore()
+	store.Record(-100, 10, 0, "раньше в чате", false)
+	store.Record(-100, 11, 10, "текст человека", false)
+	store.Record(-100, 12, 11, "open о чём это?", false)
+
+	router := New(Deps{Dialog: store})
+	msg := &models.Message{
+		ID:   12,
+		Chat: models.Chat{ID: -100},
+		ReplyToMessage: &models.Message{
+			ID:   11,
+			Text: "текст человека",
+			From: &models.User{ID: 5, FirstName: "Иван"},
+		},
+	}
+
+	got := router.answerPrompt(msg, "о чём это?")
+	want := "Сообщение, на которое ответили:\nПользователь Иван: текст человека\n\n" +
+		"Контекст разговора:\nраньше в чате\n\n" +
+		"Вопрос: о чём это?"
+	if got != want {
+		t.Errorf("answerPrompt = %q, хотим %q", got, want)
+	}
+}
+
+func TestAnswerPromptQuotesReplyOutsideHistory(t *testing.T) {
+	router := New(Deps{Dialog: dialog.NewStore()})
+	msg := &models.Message{
+		ID:   12,
+		Chat: models.Chat{ID: -100},
+		ReplyToMessage: &models.Message{
+			ID:   99,
+			Text: "старое сообщение до рестарта",
+			From: &models.User{ID: 5, Username: "guest"},
+		},
+	}
+
+	got := router.answerPrompt(msg, "разбери")
+	want := "Сообщение, на которое ответили:\nПользователь guest: старое сообщение до рестарта\n\n" +
+		"Вопрос: разбери"
+	if got != want {
+		t.Errorf("answerPrompt = %q, хотим %q", got, want)
+	}
+}
+
+func TestAnswerPromptWithoutReply(t *testing.T) {
+	router := New(Deps{Dialog: dialog.NewStore()})
+	msg := &models.Message{ID: 12, Chat: models.Chat{ID: -100}}
+
+	if got, want := router.answerPrompt(msg, "вопрос"), "Вопрос: вопрос"; got != want {
+		t.Errorf("answerPrompt = %q, хотим %q", got, want)
 	}
 }
 

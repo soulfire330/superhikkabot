@@ -135,6 +135,22 @@ func (s *Store) IsBot(chatID int64, id int) bool {
 	return ok && n.bot
 }
 
+// Parent возвращает id сообщения, на которое ответил id, или 0.
+func (s *Store) Parent(chatID int64, id int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	t, ok := s.threads[chatID]
+	if !ok {
+		return 0
+	}
+	n, ok := t.nodes[id]
+	if !ok {
+		return 0
+	}
+	return n.parent
+}
+
 // Context собирает историю от корня ветки до сообщения id включительно.
 func (s *Store) Context(chatID int64, id int) string {
 	s.mu.Lock()
