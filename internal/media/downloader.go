@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/soulfire330/superhikkabot/internal/proxy"
 )
 
 const (
@@ -58,17 +61,30 @@ func NewCLIDownloader(cfg CLIConfig) *CLIDownloader {
 		cfg.MaxDuration = 600
 	}
 
-	return &CLIDownloader{
-		cfg: cfg,
-		httpClient: &http.Client{
-			Timeout: 20 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return http.ErrUseLastResponse
-				}
-				return nil
-			},
+	client := &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return http.ErrUseLastResponse
+			}
+			return nil
 		},
+	}
+
+	// Резолв коротких ссылок (vm.tiktok.com, instagram) должен ходить тем же
+	// путём, что и сами yt-dlp/gallery-dl: иначе из РФ редирект просто не отдаётся.
+	if cfg.Proxy != "" {
+		transport, err := proxy.Transport(cfg.Proxy)
+		if err != nil {
+			log.Printf("media: прокси %q не поднялся: %v", cfg.Proxy, err)
+		} else {
+			client.Transport = transport
+		}
+	}
+
+	return &CLIDownloader{
+		cfg:        cfg,
+		httpClient: client,
 	}
 }
 
@@ -127,6 +143,7 @@ func (d *CLIDownloader) resolve(ctx context.Context, target Target) Target {
 
 	finalURL, err := d.resolveRedirect(ctx, target.URL)
 	if err != nil {
+		log.Printf("media: короткая ссылка %q не разрешилась: %v", target.URL, err)
 		return target
 	}
 
