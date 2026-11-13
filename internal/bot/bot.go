@@ -99,7 +99,7 @@ func (b *Bot) Handle(ctx context.Context, msg *models.Message) {
 	case "tldr":
 		b.digest(ctx, msg, argument)
 		return
-	case "open", "ask":
+	case "open", "ask", "бро":
 		if strings.TrimSpace(argument) == "" && messageText(msg.ReplyToMessage) == "" {
 			b.send(ctx, msg, "Ask a question: <code>open what's new in Go 1.27</code>")
 			return
@@ -182,7 +182,7 @@ func (b *Bot) start(ctx context.Context, msg *models.Message) {
 }
 
 const welcome = `Hi. I can:
-• <code>open &lt;question&gt;</code> — answer, searching the web when needed
+• <code>open &lt;question&gt;</code> (also <code>ask</code>, <code>бро</code>) — answer, searching the web when needed
 • <code>tldr &lt;link&gt;</code> — summarize a page, video or repository
 • <code>tldr</code> as a reply to a message or <code>tldr &lt;text&gt;</code> — key points summary
 • reply to a message — continue the conversation with context

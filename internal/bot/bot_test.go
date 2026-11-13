@@ -38,6 +38,7 @@ func TestSplitCommand(t *testing.T) {
 	}{
 		{"/start", "start", ""},
 		{"open как дела", "open", "как дела"},
+		{"бро как дела", "бро", "как дела"},
 		{"tldr https://example.com/a b", "tldr", "https://example.com/a b"},
 		{"/dev@mybot добавь ping", "dev", "добавь ping"},
 		{"просто текст", "просто", "текст"},
