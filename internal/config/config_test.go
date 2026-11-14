@@ -15,6 +15,7 @@ func TestLoadDefaultsAndEnv(t *testing.T) {
 [telegram]
 allowed_chats = [-100, 42]
 admin_users = [7]
+agree_users = [7, 9]
 
 [llm]
 url = "https://llm.example/v1/chat/completions"
@@ -50,6 +51,9 @@ digest = "http://127.0.0.1:3128"
 	}
 	if !cfg.IsAdmin(7) || cfg.IsAdmin(8) {
 		t.Error("список админов работает неверно")
+	}
+	if !cfg.Agrees(7) || !cfg.Agrees(9) || cfg.Agrees(8) {
+		t.Error("список agree_users работает неверно")
 	}
 	if got := Duration(cfg.Media.Timeout, time.Minute); got != 3*time.Minute {
 		t.Errorf("timeout = %v, ждали 3m", got)

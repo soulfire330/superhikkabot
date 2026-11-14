@@ -35,6 +35,9 @@ type Telegram struct {
 	Token        string  `toml:"-"`
 	AllowedChats []int64 `toml:"allowed_chats"`
 	AdminUsers   []int64 `toml:"admin_users"`
+	// AgreeUsers — кому бот отвечает одной из коротких реплик согласия
+	// на обычное сообщение. Команды при этом работают как обычно.
+	AgreeUsers []int64 `toml:"agree_users"`
 }
 
 type LLM struct {
@@ -204,6 +207,16 @@ func (c *Config) Allows(chatID int64) bool {
 // IsAdmin сообщает, можно ли пользователю звать dev-агента.
 func (c *Config) IsAdmin(userID int64) bool {
 	for _, id := range c.Telegram.AdminUsers {
+		if id == userID {
+			return true
+		}
+	}
+	return false
+}
+
+// Agrees сообщает, отвечает ли бот репликой согласия на сообщения пользователя.
+func (c *Config) Agrees(userID int64) bool {
+	for _, id := range c.Telegram.AgreeUsers {
 		if id == userID {
 			return true
 		}

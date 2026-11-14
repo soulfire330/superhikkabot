@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"regexp"
 	"strings"
 	"sync"
@@ -149,9 +150,27 @@ func (b *Bot) Handle(ctx context.Context, msg *models.Message) {
 		return
 	}
 
+	// На обычные сообщения отмеченных людей бот реагирует коротким согласием,
+	// не дожидаясь вопроса: команды, ссылки и медиа обработаны выше.
+	if b.agree(ctx, msg) {
+		return
+	}
+
 	if isReplyToBot(msg, b.deps.Dialog, b.deps.TG.Username()) || mentioned || private {
 		b.answer(ctx, msg, text)
 	}
+}
+
+// agreementPhrases — реплики, которыми бот подтверждает чужие сообщения.
+var agreementPhrases = []string{"+++", "согласен", "поддерживаю", "с языка снял", "этот прав"}
+
+// agree отвечает случайной репликой согласия, если автор сообщения в agree_users.
+func (b *Bot) agree(ctx context.Context, msg *models.Message) bool {
+	if b.deps.Config == nil || !b.deps.Config.Agrees(msg.From.ID) {
+		return false
+	}
+	b.send(ctx, msg, agreementPhrases[rand.IntN(len(agreementPhrases))])
+	return true
 }
 
 // allowed — первая и единственная проверка доступа. Всё, что её не прошло,
