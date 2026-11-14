@@ -22,6 +22,7 @@ const (
 	chunkLimit        = 3800
 	maxDownloadBytes  = 20 << 20
 	maxAlbumPhotos    = 10
+	maxCarouselPhotos = 50
 	parseErrorSnippet = "can't parse entities"
 	pollTimeout       = time.Minute
 	downloadTimeout   = 2 * time.Minute
@@ -427,6 +428,57 @@ func (c *Client) SendPhotos(ctx context.Context, chatID int64, replyTo int, path
 	return ids, nil
 }
 
+// SendPhotoCarousel отправляет фотопост одним rich-сообщением: каруселью
+// (slideshow), а не набором отдельных картинок-альбомов.
+func (c *Client) SendPhotoCarousel(ctx context.Context, chatID int64, replyTo int, paths []string) ([]int, error) {
+	var ids []int
+
+	for start := 0; start < len(paths); start += maxCarouselPhotos {
+		end := min(start+maxCarouselPhotos, len(paths))
+
+		reply := 0
+		if len(ids) == 0 {
+			reply = replyTo
+		}
+
+		id, err := c.sendPhotoCarousel(ctx, chatID, reply, paths[start:end])
+		if err != nil {
+			return ids, err
+		}
+		ids = append(ids, id)
+	}
+
+	c.sent(chatID, ids, "[photo]", replyTo)
+	return ids, nil
+}
+
+func (c *Client) sendPhotoCarousel(ctx context.Context, chatID int64, replyTo int, paths []string) (int, error) {
+	blocks, files, err := slideshowBlocks(paths)
+	if err != nil {
+		return 0, err
+	}
+	defer closeFiles(files)
+
+	params := &bot.SendRichMessageParams{
+		ChatID: chatID,
+		RichMessage: models.InputRichMessage{
+			Blocks: []models.InputRichBlock{{
+				Type:                    models.RichBlockTypeSlideshow,
+				InputRichBlockSlideshow: &models.InputRichBlockSlideshow{Blocks: blocks},
+			}},
+		},
+	}
+	if replyTo > 0 {
+		params.ReplyParameters = &models.ReplyParameters{MessageID: replyTo, AllowSendingWithoutReply: true}
+	}
+
+	msg, err := c.api.SendRichMessage(ctx, params)
+	if err != nil {
+		return 0, err
+	}
+	return msg.ID, nil
+}
+
 func (c *Client) sendSinglePhoto(ctx context.Context, chatID int64, replyTo int, path string) (int, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -469,6 +521,34 @@ func photoBatch(paths []string) ([]models.InputMedia, []*os.File, error) {
 	}
 
 	return media, files, nil
+}
+
+// slideshowBlocks открывает файлы и собирает блоки карусели.
+func slideshowBlocks(paths []string) ([]models.InputRichBlock, []*os.File, error) {
+	blocks := make([]models.InputRichBlock, 0, len(paths))
+	files := make([]*os.File, 0, len(paths))
+
+	for i, path := range paths {
+		file, err := os.Open(path)
+		if err != nil {
+			closeFiles(files)
+			return nil, nil, fmt.Errorf("opening photo %s: %w", path, err)
+		}
+		files = append(files, file)
+
+		photo := &models.InputRichBlockPhoto{
+			Photo: models.InputMediaPhoto{
+				Media:           fmt.Sprintf("attach://photo%d", i),
+				MediaAttachment: file,
+			},
+		}
+		blocks = append(blocks, models.InputRichBlock{
+			Type:                models.RichBlockTypePhoto,
+			InputRichBlockPhoto: photo,
+		})
+	}
+
+	return blocks, files, nil
 }
 
 func closeFiles(files []*os.File) {

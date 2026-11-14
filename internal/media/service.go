@@ -151,7 +151,7 @@ func (s *Service) run(parent context.Context, req Request) {
 	case KindVideo:
 		s.sendVideo(ctx, req, got)
 	case KindPhoto:
-		s.sendPhotos(ctx, req, got)
+		s.sendPhotos(ctx, req, target, got)
 	default:
 		s.fail(ctx, req, fmt.Errorf("unknown media kind"))
 	}
@@ -186,7 +186,7 @@ func (s *Service) sendVideo(ctx context.Context, req Request, got Downloaded) {
 	}
 }
 
-func (s *Service) sendPhotos(ctx context.Context, req Request, got Downloaded) {
+func (s *Service) sendPhotos(ctx context.Context, req Request, target Target, got Downloaded) {
 	if req.Placeholder != 0 && len(got.ImagePaths) == 1 {
 		if err := s.tg.EditPhoto(ctx, req.ChatID, req.Placeholder, got.ImagePaths[0]); err == nil {
 			if s.photo != nil {
@@ -200,7 +200,17 @@ func (s *Service) sendPhotos(ctx context.Context, req Request, got Downloaded) {
 		}
 	}
 
-	ids, err := s.tg.SendPhotos(ctx, req.ChatID, req.ReplyTo, got.ImagePaths)
+	// Фотопосты TikTok отправляем одной каруселью-слайдшоу, а не альбомом
+	// отдельных картинок.
+	var (
+		ids []int
+		err error
+	)
+	if target.Platform == PlatformTikTok && len(got.ImagePaths) > 1 {
+		ids, err = s.tg.SendPhotoCarousel(ctx, req.ChatID, req.ReplyTo, got.ImagePaths)
+	} else {
+		ids, err = s.tg.SendPhotos(ctx, req.ChatID, req.ReplyTo, got.ImagePaths)
+	}
 	if err != nil {
 		s.fail(ctx, req, fmt.Errorf("photos were not sent: %w", err))
 		return
