@@ -78,6 +78,14 @@ func (b *Bot) Handle(ctx context.Context, msg *models.Message) {
 		text, mentioned = stripMention(text, b.deps.TG.Username())
 	}
 
+	// "+" в начале реплая на бота — знак "молчи": пост не отвечаем и в контекст не берём.
+	if silentReply(msg, text, b.deps.Dialog, b.deps.TG.Username()) {
+		if b.deps.Logger != nil {
+			b.deps.Logger.Printf("игнорирую реплай с «+»: chat=%d from=%d", msg.Chat.ID, msg.From.ID)
+		}
+		return
+	}
+
 	b.deps.Dialog.Record(msg.Chat.ID, msg.ID, replyID(msg), text, false)
 
 	if strings.HasPrefix(text, "/start") {
@@ -639,6 +647,15 @@ func isReplyToBot(msg *models.Message, store *dialog.Store, botUsername string) 
 	// После перезапуска память диалогов пуста: узнаём себя по username в reply_to_message.
 	from := msg.ReplyToMessage.From
 	return from != nil && botUsername != "" && strings.EqualFold(from.Username, botUsername)
+}
+
+// silentReply сообщает, что сообщение — реплай на бота, начинающийся с "+":
+// такой пост бот пропускает молча.
+func silentReply(msg *models.Message, text string, store *dialog.Store, botUsername string) bool {
+	if !strings.HasPrefix(strings.TrimSpace(text), "+") {
+		return false
+	}
+	return isReplyToBot(msg, store, botUsername)
 }
 
 // stripMention убирает @username бота и сообщает, было ли упоминание.

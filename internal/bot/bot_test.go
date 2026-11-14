@@ -216,3 +216,52 @@ func TestMessageText(t *testing.T) {
 		}
 	}
 }
+
+func TestSilentReply(t *testing.T) {
+	store := dialog.NewStore()
+	store.Record(-100, 10, 0, "ответ бота", true)
+
+	cases := []struct {
+		name string
+		msg  *models.Message
+		text string
+		want bool
+	}{
+		{
+			name: "плюс в реплае на бота",
+			msg:  &models.Message{Chat: models.Chat{ID: -100}, ReplyToMessage: &models.Message{ID: 10}},
+			text: "+",
+			want: true,
+		},
+		{
+			name: "плюс с текстом в реплае на бота",
+			msg:  &models.Message{Chat: models.Chat{ID: -100}, ReplyToMessage: &models.Message{ID: 10}},
+			text: " + просто заметка",
+			want: true,
+		},
+		{
+			name: "плюс без реплая на бота",
+			msg:  &models.Message{Chat: models.Chat{ID: -100}, ReplyToMessage: &models.Message{ID: 11}},
+			text: "+ не игнорировать",
+			want: false,
+		},
+		{
+			name: "без плюса реплай на бота",
+			msg:  &models.Message{Chat: models.Chat{ID: -100}, ReplyToMessage: &models.Message{ID: 10}},
+			text: "обычный вопрос",
+			want: false,
+		},
+		{
+			name: "плюс не в начале",
+			msg:  &models.Message{Chat: models.Chat{ID: -100}, ReplyToMessage: &models.Message{ID: 10}},
+			text: "это + не в начале",
+			want: false,
+		},
+	}
+
+	for _, item := range cases {
+		if got := silentReply(item.msg, item.text, store, "mybot"); got != item.want {
+			t.Errorf("%s: silentReply = %v, хотели %v", item.name, got, item.want)
+		}
+	}
+}
