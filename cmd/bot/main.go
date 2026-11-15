@@ -183,6 +183,7 @@ func main() {
 			CookiesFile: cfg.Media.CookiesFile,
 			MaxFileSize: cfg.Media.MaxFileSize,
 			MaxDuration: cfg.Media.MaxDuration,
+			Retries:     cfg.Media.Retries,
 		}),
 		media.Config{
 			TempDir: cfg.Media.Dir,

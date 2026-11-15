@@ -31,6 +31,8 @@ ytdlp = "yt-dlp"
 gallery_dl = "gallery-dl"
 max_file_size = 52428800
 max_duration = 600
+# Дополнительные попытки при временных сетевых ошибках (сброс соединения, таймаут).
+retries = 2
 timeout = "10m"
 # Один прокси на всё медиа: yt-dlp, gallery-dl и резолв коротких ссылок.
 # proxy = "http://127.0.0.1:1080"

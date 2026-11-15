@@ -65,6 +65,7 @@ type Media struct {
 	CookiesFile string `toml:"cookies_file"`
 	MaxFileSize int64  `toml:"max_file_size"`
 	MaxDuration int    `toml:"max_duration"`
+	Retries     int    `toml:"retries"`
 	Timeout     string `toml:"timeout"`
 }
 
@@ -116,6 +117,7 @@ func defaults() Config {
 			GalleryDL:   "gallery-dl",
 			MaxFileSize: 50 << 20,
 			MaxDuration: 600,
+			Retries:     2,
 			Timeout:     "10m",
 		},
 		Video: Video{

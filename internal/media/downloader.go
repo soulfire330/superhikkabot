@@ -38,6 +38,8 @@ type CLIConfig struct {
 	CookiesFile string
 	MaxFileSize int64
 	MaxDuration int
+	// Retries — сколько дополнительных попыток делать при временных сетевых ошибках.
+	Retries int
 }
 
 // CLIDownloader скачивает медиа через yt-dlp (видео) и gallery-dl (фото).
@@ -59,6 +61,9 @@ func NewCLIDownloader(cfg CLIConfig) *CLIDownloader {
 	}
 	if cfg.MaxDuration <= 0 {
 		cfg.MaxDuration = 600
+	}
+	if cfg.Retries < 0 {
+		cfg.Retries = 0
 	}
 
 	client := &http.Client{
@@ -174,7 +179,7 @@ func (d *CLIDownloader) downloadVideo(ctx context.Context, target Target, dir st
 		return Downloaded{}, fmt.Errorf("creating temp directory: %w", err)
 	}
 
-	if err := runCommand(ctx, d.cfg.YTDLP, d.ytdlpArgs(target, dir)); err != nil {
+	if err := d.runWithRetries(ctx, d.cfg.YTDLP, d.ytdlpArgs(target, dir)); err != nil {
 		return Downloaded{}, err
 	}
 
@@ -204,7 +209,7 @@ func (d *CLIDownloader) downloadPhotos(ctx context.Context, target Target, dir s
 		return Downloaded{}, fmt.Errorf("creating temp directory: %w", err)
 	}
 
-	if err := runCommand(ctx, d.cfg.GalleryDL, d.galleryArgs(target, dir)); err != nil {
+	if err := d.runWithRetries(ctx, d.cfg.GalleryDL, d.galleryArgs(target, dir)); err != nil {
 		return Downloaded{}, err
 	}
 
@@ -301,6 +306,118 @@ func (d *CLIDownloader) validate(path string) error {
 		return fmt.Errorf("%w: %d bytes", ErrTooLarge, info.Size())
 	}
 	return nil
+}
+
+// runWithRetries запускает CLI и повторяет попытку при временных сетевых сбоях.
+func (d *CLIDownloader) runWithRetries(ctx context.Context, bin string, args []string) error {
+	attempts := d.cfg.Retries + 1
+	var err error
+
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			if waitErr := sleepContext(ctx, retryDelay(attempt)); waitErr != nil {
+				return err
+			}
+			log.Printf("media: %s, повтор %d/%d после ошибки: %v", filepath.Base(bin), attempt, d.cfg.Retries, err)
+		}
+
+		err = runCommand(ctx, bin, args)
+		if err == nil {
+			return nil
+		}
+		if !isTransientError(err) {
+			return err
+		}
+	}
+
+	return err
+}
+
+// retryDelay — экспоненциальная пауза: 1s, 2s, 4s... с потолком 15s.
+func retryDelay(attempt int) time.Duration {
+	delay := time.Second << uint(attempt-1)
+	if delay > 15*time.Second {
+		delay = 15 * time.Second
+	}
+	return delay
+}
+
+func sleepContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// isTransientError отличает сетевые сбои от постоянных ошибок (удалённое видео,
+// блокировка по IP, неподдерживаемая ссылка и т.п.).
+func isTransientError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooLong) ||
+		errors.Is(err, ErrNoMedia) || errors.Is(err, ErrUnsupported) {
+		return false
+	}
+
+	msg := strings.ToLower(err.Error())
+	for _, permanent := range []string{
+		"ip address is blocked",
+		"video unavailable",
+		"not available",
+		"private video",
+		"this video is private",
+		"unsupported url",
+		"no video formats found",
+		"sign in",
+		"login required",
+		"age-restricted",
+		"http error 403",
+		"http error 404",
+	} {
+		if strings.Contains(msg, permanent) {
+			return false
+		}
+	}
+
+	for _, transient := range []string{
+		"connection reset",
+		"connection refused",
+		"connection aborted",
+		"broken pipe",
+		"no route to host",
+		"network is unreachable",
+		"temporary failure in name resolution",
+		"i/o timeout",
+		"timed out",
+		"timeout",
+		"tls handshake",
+		"ssl",
+		"unexpected eof",
+		"eof occurred",
+		"http error 429",
+		"http error 500",
+		"http error 502",
+		"http error 503",
+		"http error 504",
+		"unable to download webpage",
+		"failed to perform",
+		"remote end closed connection",
+	} {
+		if strings.Contains(msg, transient) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func runCommand(ctx context.Context, bin string, args []string) error {
