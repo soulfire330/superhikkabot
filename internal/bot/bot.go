@@ -218,7 +218,7 @@ const welcome = `Hi. I can:
 • <code>tldr &lt;link&gt;</code> — summarize a page, video or repository
 • <code>tldr</code> as a reply to a message or <code>tldr &lt;text&gt;</code> — key points summary
 • reply to a message — continue the conversation with context
-• a TikTok, Instagram or YouTube Shorts link — download the video or photos
+• a TikTok or Instagram link — download the video or photos
 • reply to a video/photo — answer based on its content
 • <code>dev &lt;task&gt;</code> — call the agent (admins only)
 • <code>deploy</code> — rebuild and restart the bot with current changes (admins only)
@@ -434,7 +434,7 @@ func (b *Bot) mediaLink(ctx context.Context, msg *models.Message, link string) {
 // linkHint подсказывает про tldr, когда ссылка не медийная.
 func (b *Bot) linkHint(ctx context.Context, msg *models.Message, link string) {
 	b.send(ctx, msg, fmt.Sprintf(
-		"I only download TikTok, Instagram and YouTube Shorts. For content: <code>tldr %s</code>",
+		"I only download TikTok and Instagram. For content: <code>tldr %s</code>",
 		tg.Escape(link),
 	))
 }

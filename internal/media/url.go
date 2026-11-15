@@ -11,8 +11,6 @@ var (
 	tiktokPhotoPath = regexp.MustCompile(`^/@[^/]+/photo/\d+`)
 	tiktokShortPath = regexp.MustCompile(`^/t/[A-Za-z0-9]+`)
 	instagramPath   = regexp.MustCompile(`^/(reel|reels|tv|p)/[^/]+`)
-	youtubeShortID  = regexp.MustCompile(`^/shorts/[A-Za-z0-9_-]{11}/?$`)
-	youtuBeID       = regexp.MustCompile(`^/[A-Za-z0-9_-]{11}/?$`)
 )
 
 // Parse разбирает ссылку и определяет площадку и тип медиа.
@@ -45,8 +43,6 @@ func Parse(raw string) (Target, bool) {
 		return parseTikTok(u, normalized)
 	case isInstagramHost(host):
 		return parseInstagram(u, normalized)
-	case isYouTubeHost(host):
-		return parseYouTube(u, normalized)
 	}
 
 	return Target{}, false
@@ -117,20 +113,6 @@ func parseInstagram(u *url.URL, normalized string) (Target, bool) {
 	return Target{URL: u.String(), NormalizedURL: normalized, Platform: PlatformInstagram, Kind: kind}, true
 }
 
-func parseYouTube(u *url.URL, normalized string) (Target, bool) {
-	host := strings.ToLower(u.Hostname())
-	path := u.EscapedPath()
-
-	if host == "youtu.be" && youtuBeID.MatchString(path) {
-		return Target{URL: u.String(), NormalizedURL: normalized, Platform: PlatformYouTube, Kind: KindVideo}, true
-	}
-	if youtubeShortID.MatchString(path) {
-		return Target{URL: u.String(), NormalizedURL: normalized, Platform: PlatformYouTube, Kind: KindVideo}, true
-	}
-
-	return Target{}, false
-}
-
 func isTikTokHost(host string) bool {
 	return host == "tiktok.com" || host == "www.tiktok.com" ||
 		host == "m.tiktok.com" || host == "vm.tiktok.com" ||
@@ -140,9 +122,4 @@ func isTikTokHost(host string) bool {
 
 func isInstagramHost(host string) bool {
 	return host == "instagram.com" || host == "www.instagram.com" || host == "m.instagram.com"
-}
-
-func isYouTubeHost(host string) bool {
-	return host == "youtube.com" || host == "www.youtube.com" ||
-		host == "m.youtube.com" || host == "youtu.be"
 }

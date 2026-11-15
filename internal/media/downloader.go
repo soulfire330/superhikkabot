@@ -93,9 +93,6 @@ func (d *CLIDownloader) Download(ctx context.Context, target Target, dir string)
 	target = d.resolve(ctx, target)
 
 	switch target.Platform {
-	case PlatformYouTube:
-		return d.downloadVideo(ctx, target, filepath.Join(dir, "video"))
-
 	case PlatformTikTok:
 		switch target.Kind {
 		case KindPhoto:
@@ -253,9 +250,6 @@ func (d *CLIDownloader) downloadPhotos(ctx context.Context, target Target, dir s
 
 func (d *CLIDownloader) ytdlpArgs(target Target, dir string) []string {
 	format := "best[ext=mp4][acodec!=none]/best[ext=mp4]/best"
-	if target.Platform == PlatformYouTube {
-		format = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
-	}
 
 	args := []string{
 		"--no-playlist",

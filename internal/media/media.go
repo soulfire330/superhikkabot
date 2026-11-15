@@ -12,7 +12,6 @@ type Platform string
 const (
 	PlatformTikTok    Platform = "tiktok"
 	PlatformInstagram Platform = "instagram"
-	PlatformYouTube   Platform = "youtube"
 )
 
 // Kind — что именно нашлось по ссылке.

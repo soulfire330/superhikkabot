@@ -13,8 +13,6 @@ func TestParseSupportedLinks(t *testing.T) {
 		{"https://vm.tiktok.com/ZMabc/", PlatformTikTok, KindAuto},
 		{"https://www.instagram.com/reel/abc/", PlatformInstagram, KindVideo},
 		{"https://www.instagram.com/p/abc/", PlatformInstagram, KindAuto},
-		{"https://www.youtube.com/shorts/dQw4w9WgXcQ", PlatformYouTube, KindVideo},
-		{"https://youtu.be/dQw4w9WgXcQ", PlatformYouTube, KindVideo},
 	}
 
 	for _, item := range cases {
@@ -26,9 +24,6 @@ func TestParseSupportedLinks(t *testing.T) {
 		if target.Platform != item.platform || target.Kind != item.kind {
 			t.Errorf("%s: получили %s/%v, ждали %s/%v", item.url, target.Platform, target.Kind, item.platform, item.kind)
 		}
-		if item.platform == PlatformYouTube && target.URL == "" {
-			t.Errorf("%s: пустой URL для скачивания", item.url)
-		}
 	}
 }
 
@@ -37,7 +32,9 @@ func TestParseRejectsOtherLinks(t *testing.T) {
 		"",
 		"просто текст",
 		"https://example.com/video/1",
-		"https://www.youtube.com/watch?v=dQw4w9WgXcQ", // полные видео не качаем
+		"https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+		"https://www.youtube.com/shorts/dQw4w9WgXcQ", // шортсы не качаем
+		"https://youtu.be/dQw4w9WgXcQ",
 		"ftp://tiktok.com/@user/video/123",
 	} {
 		if _, ok := Parse(raw); ok {

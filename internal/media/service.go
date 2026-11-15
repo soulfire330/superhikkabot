@@ -248,7 +248,7 @@ func (s *Service) fail(ctx context.Context, req Request, err error) {
 func failText(err error) string {
 	switch {
 	case errors.Is(err, ErrUnsupported):
-		return "I cannot handle this link: only TikTok, Instagram and YouTube Shorts are supported."
+		return "I cannot handle this link: only TikTok and Instagram are supported."
 	case errors.Is(err, ErrTooLarge):
 		return "⚠️ The file is larger than 50 MB, Telegram will not accept it."
 	case errors.Is(err, ErrTooLong):
