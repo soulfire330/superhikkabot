@@ -19,6 +19,7 @@ import (
 	"github.com/soulfire330/superhikkabot/internal/harness"
 	"github.com/soulfire330/superhikkabot/internal/llm"
 	"github.com/soulfire330/superhikkabot/internal/media"
+	"github.com/soulfire330/superhikkabot/internal/pdftext"
 	"github.com/soulfire330/superhikkabot/internal/photo"
 	"github.com/soulfire330/superhikkabot/internal/tg"
 	"github.com/soulfire330/superhikkabot/internal/video"
@@ -215,8 +216,8 @@ func (b *Bot) start(ctx context.Context, msg *models.Message) {
 
 const welcome = `Hi. I can:
 • <code>open &lt;question&gt;</code> (also <code>ask</code>, <code>бро</code>) — answer, searching the web when needed
-• <code>tldr &lt;link&gt;</code> — summarize a page, video or repository
-• <code>tldr</code> as a reply to a message or <code>tldr &lt;text&gt;</code> — key points summary
+• <code>tldr &lt;link&gt;</code> — summarize a page, video, repository or PDF
+• <code>tldr</code> as a reply to a message, PDF or <code>tldr &lt;text&gt;</code> — key points summary
 • reply to a message — continue the conversation with context
 • a TikTok or Instagram link — download the video or photos
 • reply to a video/photo — answer based on its content
@@ -390,6 +391,18 @@ func (b *Bot) digest(ctx context.Context, msg *models.Message, argument string) 
 		return
 	}
 
+	// PDF: сам файл или документ, на который ответили.
+	if doc := pdfDocument(msg); doc != nil {
+		b.digestPDF(ctx, msg, doc)
+		return
+	}
+	if msg.ReplyToMessage != nil {
+		if doc := pdfDocument(msg.ReplyToMessage); doc != nil {
+			b.digestPDF(ctx, msg, doc)
+			return
+		}
+	}
+
 	// Ссылки нет — пересказываем текст: аргумент команды или сообщение, на которое ответили.
 	text := strings.TrimSpace(argument)
 	if text == "" && msg.ReplyToMessage != nil {
@@ -423,6 +436,50 @@ func (b *Bot) digestLink(ctx context.Context, msg *models.Message, source string
 	}
 
 	b.send(ctx, msg, fmt.Sprintf("<b>%s</b>\n\n%s", tg.Escape(result.Title), result.Summary))
+}
+
+// digestPDF скачивает PDF из Telegram, достаёт текстовый слой и пересказывает.
+func (b *Bot) digestPDF(ctx context.Context, msg *models.Message, doc *models.Document) {
+	stopTyping := b.deps.TG.Typing(ctx, msg.Chat.ID)
+	defer stopTyping()
+
+	data, err := b.deps.TG.Download(ctx, doc.FileID)
+	if err != nil {
+		b.send(ctx, msg, "⚠️ "+tg.Escape(err.Error()))
+		return
+	}
+
+	text, err := pdftext.Extract(data)
+	if err != nil {
+		b.send(ctx, msg, "⚠️ "+tg.Escape(err.Error()))
+		return
+	}
+
+	name := strings.TrimSpace(doc.FileName)
+	if name == "" {
+		name = "document.pdf"
+	}
+
+	result, err := b.deps.Digest.DocumentSummary(ctx, name, text)
+	if err != nil {
+		b.send(ctx, msg, "⚠️ "+tg.Escape(err.Error()))
+		return
+	}
+
+	b.send(ctx, msg, fmt.Sprintf("<b>%s</b>\n\n%s", tg.Escape(result.Title), result.Summary))
+}
+
+// pdfDocument возвращает PDF-документ сообщения, если он есть.
+func pdfDocument(msg *models.Message) *models.Document {
+	if msg == nil || msg.Document == nil {
+		return nil
+	}
+	doc := msg.Document
+	if strings.EqualFold(strings.TrimSpace(doc.MimeType), "application/pdf") ||
+		strings.HasSuffix(strings.ToLower(strings.TrimSpace(doc.FileName)), ".pdf") {
+		return doc
+	}
+	return nil
 }
 
 func (b *Bot) mediaLink(ctx context.Context, msg *models.Message, link string) {

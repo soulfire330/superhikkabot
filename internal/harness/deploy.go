@@ -36,7 +36,9 @@ func (r *Runner) Deploy(ctx context.Context, note string) (string, error) {
 	// Коммитить нечего — это не ошибка: агент мог всё уже закоммитить.
 	_ = r.command(ctx, "git", "commit", "-m", "dev: "+firstLine(note))
 
-	if err := r.command(ctx, "go", "vet", "./..."); err != nil {
+	// Явно cmd и internal, а не ./...: в data/ живёт GOMODCACHE (HOME юнита),
+	// и обход ./... натыкается на модули из кэша.
+	if err := r.command(ctx, "go", "vet", "./cmd/...", "./internal/..."); err != nil {
 		return "go vet failed, staying on the old binary:\n" + err.Error(), nil
 	}
 

@@ -135,3 +135,25 @@ func TestTextLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestLooksLikePDF(t *testing.T) {
+	cases := []struct {
+		name        string
+		source      string
+		contentType string
+		body        []byte
+		want        bool
+	}{
+		{"content-type", "https://example.com/download", "application/pdf; charset=binary", nil, true},
+		{"signature", "https://example.com/download", "application/octet-stream", []byte("%PDF-1.7\n..."), true},
+		{"extension", "https://example.com/paper.PDF?x=1", "text/html", []byte("<html>"), true},
+		{"html", "https://example.com/post", "text/html; charset=utf-8", []byte("<html>"), false},
+		{"fake extension", "https://example.com/paper.pdf.html", "text/html", []byte("<html>"), false},
+	}
+
+	for _, tc := range cases {
+		if got := looksLikePDF(tc.source, tc.contentType, tc.body); got != tc.want {
+			t.Errorf("%s: looksLikePDF = %v, ждали %v", tc.name, got, tc.want)
+		}
+	}
+}

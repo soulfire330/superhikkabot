@@ -265,3 +265,22 @@ func TestSilentReply(t *testing.T) {
 		}
 	}
 }
+
+func TestPDFDocument(t *testing.T) {
+	pdfByMime := &models.Message{Document: &models.Document{MimeType: "application/pdf", FileName: "scan.bin"}}
+	pdfByName := &models.Message{Document: &models.Document{MimeType: "application/octet-stream", FileName: "paper.PDF"}}
+	notPDF := &models.Message{Document: &models.Document{MimeType: "text/plain", FileName: "notes.txt"}}
+
+	if pdfDocument(pdfByMime) == nil {
+		t.Error("ждали PDF по MIME-типу")
+	}
+	if pdfDocument(pdfByName) == nil {
+		t.Error("ждали PDF по расширению")
+	}
+	if pdfDocument(notPDF) != nil {
+		t.Error("текстовый файл PDF-ом не считается")
+	}
+	if pdfDocument(&models.Message{}) != nil || pdfDocument(nil) != nil {
+		t.Error("сообщение без документа PDF-ом не считается")
+	}
+}

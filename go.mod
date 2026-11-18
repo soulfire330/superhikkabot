@@ -4,6 +4,7 @@ go 1.27.2
 
 require (
 	github.com/go-telegram/bot v1.28.0
+	github.com/ledongthuc/pdf v0.0.0-20261020125853-5e46805f718e
 	github.com/markusmobius/go-trafilatura v1.12.2
 	github.com/pelletier/go-toml/v2 v2.4.3
 	golang.org/x/image v0.48.0

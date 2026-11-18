@@ -55,7 +55,7 @@ func (c *Client) WithHTTPClient(client *http.Client) *Client {
 func (c *Client) Tool() llm.Tool {
 	return llm.Tool{
 		Name:        "link_digest",
-		Description: "Краткое содержание по ссылке: YouTube-видео, GitHub-репозиторий или обычная страница. Вызывай, когда пользователь просит пересказать ссылку или ответить по её содержимому.",
+		Description: "Краткое содержание по ссылке: YouTube-видео, GitHub-репозиторий, PDF или обычная страница. Вызывай, когда пользователь просит пересказать ссылку или ответить по её содержимому.",
 		Parameters: json.RawMessage(
 			`{"type":"object","properties":{"url":{"type":"string","description":"ссылка http(s)"}},"required":["url"]}`,
 		),
@@ -91,7 +91,7 @@ func (c *Client) Summary(ctx context.Context, source string) (*Result, error) {
 		return nil, err
 	}
 
-	text, err := c.extract(ctx, kind, source)
+	text, kind, err := c.extract(ctx, kind, source)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +106,22 @@ func (c *Client) Summary(ctx context.Context, source string) (*Result, error) {
 	}
 
 	return &Result{Title: title, Summary: summary, SourceType: kind, Source: source}, nil
+}
+
+// DocumentSummary пересказывает текст документа, скачанного не по ссылке
+// (например, PDF из Telegram). name — имя файла или заголовок для промпта.
+func (c *Client) DocumentSummary(ctx context.Context, name, text string) (*Result, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, fmt.Errorf("no text found in the document")
+	}
+
+	title, summary, err := c.summarize(ctx, "pdf", name, text)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Result{Title: title, Summary: summary, SourceType: "pdf", Source: name}, nil
 }
 
 // resolve определяет тип источника по адресу.
@@ -127,14 +143,22 @@ func resolve(source string) (string, error) {
 	}
 }
 
-func (c *Client) extract(ctx context.Context, kind, source string) (string, error) {
+// extract возвращает текст и фактический тип источника: PDF может прийти
+// по ссылке без расширения, тогда kind уточняется после скачивания.
+func (c *Client) extract(ctx context.Context, kind, source string) (string, string, error) {
 	switch kind {
 	case "youtube":
-		return c.youtube(ctx, source)
+		text, err := c.youtube(ctx, source)
+		return text, kind, err
 	case "github":
-		return c.github(ctx, source)
+		text, err := c.github(ctx, source)
+		return text, kind, err
 	default:
-		return c.webpage(ctx, source)
+		text, isPDF, err := c.webpage(ctx, source)
+		if isPDF {
+			return text, "pdf", err
+		}
+		return text, kind, err
 	}
 }
 
