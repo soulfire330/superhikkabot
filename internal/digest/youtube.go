@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/soulfire330/superhikkabot/internal/transcript"
 )
 
 const (
@@ -173,7 +175,7 @@ func parseTranscript(body io.Reader) (string, error) {
 		}
 	}
 
-	return strings.Join(lines, "\n"), nil
+	return transcript.Clean(strings.Join(lines, "\n")), nil
 }
 
 func json3URL(baseURL string) string {

@@ -59,6 +59,11 @@ func TestMarkdown(t *testing.T) {
 			want: "2 * 3 * 4 = 24",
 		},
 		{
+			name: "слипшиеся code-спаны не склеиваются",
+			in:   "`web_search``query``site:claymath.org`",
+			want: "<code>web_search</code> <code>query</code> <code>site:claymath.org</code>",
+		},
+		{
 			name: "линия",
 			in:   "до\n---\nпосле",
 			want: "до\n──────────\nпосле",

@@ -1,0 +1,68 @@
+# superhikkabot config
+# Secrets live in /etc/superhikkabot.env (systemd EnvironmentFile, 600).
+
+[telegram]
+allowed_chats = [6419431692, -5148148626, -1001242433481]
+admin_users = [6419431692, 272246668, 8885882980, 89736347]
+# Кому бот отвечает на обычные сообщения (включая реплаи) одним из: +++,
+# согласен, поддерживаю, с языка снял, этот прав. Команды работают как обычно.
+# Пустой список полностью выключает поддакивания.
+agree_users = []
+
+[llm]
+url = "https://opencode.ai/zen/go/v1/chat/completions"
+model = "hy4-flash"
+max_tool_rounds = 2
+reasoning_effort = "low"
+
+[digest]
+language = "ru"
+
+[firecrawl]
+base_url = "http://10.20.20.34:3002"
+
+[media]
+dir = "./data/media"
+ytdlp = "/opt/media/bin/yt-dlp"
+gallery_dl = "/opt/media/bin/gallery-dl"
+max_file_size = 52428800
+max_duration = 600
+retries = 2
+timeout = "10m"
+tiktok_fallback_url = "https://www.tikwm.com/api/"
+proxy = "http://10.20.20.15:10132"
+
+[video]
+enabled = true
+dir = "./data/video"
+ttl = "24h"
+max_bytes = 1073741824
+frames = 5
+frame_width = 512
+max_duration = 300
+groq_model = "whisper-large-v3"
+groq_proxy = "socks5h://10.20.20.15:10133"
+
+[photo]
+enabled = true
+dir = "./data/photo"
+ttl = "24h"
+max_bytes = 268435456
+direct_limit = 6
+collage_cell = 320
+collage_quality = 80
+collage_max = 30
+
+[proxy]
+# LLM and local Firecrawl stay direct; YouTube/pages for tldr need the proxy.
+digest = "http://10.20.20.15:10132"
+telegram = "socks5h://10.20.20.15:10133"
+
+[harness]
+enabled = true
+binary = "pi"
+workspace = "."
+session_dir = "./data/pi"
+timeout = "20m"
+# deploy = true -> bot rebuilds and restarts itself after a successful dev run
+deploy = false

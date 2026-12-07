@@ -16,7 +16,7 @@ agree_users = []
 [llm]
 url = "https://api.opencode.ai/inference/go/openai/v1/chat/completions"
 model = "gemini-3.7-flash-low"
-max_tool_rounds = 2
+max_tool_rounds = 4
 # reasoning_effort = "low"
 
 [digest]

@@ -10,6 +10,14 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
+func TestSeparateAdjacentCode(t *testing.T) {
+	in := "<code>web_search</code><code>site:claymath.org</code>"
+	want := "<code>web_search</code> <code>site:claymath.org</code>"
+	if got := separateAdjacentCode(in); got != want {
+		t.Fatalf("separateAdjacentCode(%q) = %q, хотим %q", in, got, want)
+	}
+}
+
 func TestSplitKeepsShortText(t *testing.T) {
 	chunks := split("короткий текст")
 	if len(chunks) != 1 || chunks[0] != "короткий текст" {

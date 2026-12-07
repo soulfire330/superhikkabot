@@ -30,7 +30,17 @@ const (
 	typingInterval = 4 * time.Second
 )
 
-var htmlTags = regexp.MustCompile(`<[^>]*>`)
+var (
+	htmlTags = regexp.MustCompile(`<[^>]*>`)
+	// Telegram склеивает соседние инлайн-код-фрагменты в одну строку, из-за чего
+	// псевдовызов инструмента читается как web_searchquerysite:... .
+	adjacentCode = regexp.MustCompile(`</code>(<code>)`)
+)
+
+// separateAdjacentCode раздвигает слипшиеся <code>-фрагменты пробелом.
+func separateAdjacentCode(text string) string {
+	return adjacentCode.ReplaceAllString(text, "</code> $1")
+}
 
 // Options — параметры клиента.
 type Options struct {
@@ -154,6 +164,7 @@ func (c *Client) Send(ctx context.Context, chatID int64, replyTo int, text strin
 }
 
 func (c *Client) sendChunk(ctx context.Context, chatID int64, replyTo int, chunk string) (*models.Message, error) {
+	chunk = separateAdjacentCode(chunk)
 	params := &bot.SendMessageParams{
 		ChatID:    chatID,
 		Text:      chunk,
@@ -188,6 +199,7 @@ func (c *Client) Edit(ctx context.Context, chatID int64, messageID int, text str
 	if len([]rune(text)) > chunkLimit {
 		text = string([]rune(text)[:chunkLimit])
 	}
+	text = separateAdjacentCode(text)
 
 	params := &bot.EditMessageTextParams{
 		ChatID:             chatID,

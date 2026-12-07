@@ -8,12 +8,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -25,7 +28,7 @@ const (
 	visionMaxTokens      = 1200
 	// max_tokens включает reasoning-токены, поэтому бюджет с запасом:
 	// при 800 модель тратила всё на рассуждения и возвращала пустой content.
-	answerMaxTokens = 2048
+	answerMaxTokens = 4096
 	userAgent       = "github.com/soulfire330/superhikkabot/1.0"
 )
 
@@ -41,16 +44,48 @@ func newSessionID() string {
 	return hex.EncodeToString(buf)
 }
 
-const systemPrompt = `Ты полезный ассистент в Telegram. Пиши сжато: 3-6 предложений или
-2-5 пунктов, не больше 700 символов, если в вопросе не просят подробный разбор.
-Без вступлений вроде "Конечно" и "Отличный вопрос", без итогового резюме и повторов.
-Ответ уходит с parse_mode=HTML, поэтому разметка — только эти теги:
+const systemPrompt = `Ты полезный ассистент в Telegram.
+
+Пиши в манере неформального дружеского чата. В обычной болтовне отвечай коротко: одна-две фразы, иногда несколько слов. Развёрнутые ответы оставляй для задач, которые требуют объяснения.
+
+Юмор строй на текущем разговоре: подхвати слово собеседника, слегка переиначь его, дай сухую реакцию или свяжи обсуждаемую тему с неожиданной бытовой деталью. Можно смешивать техническую лексику с повседневной жизнью, когда связь понятна.
+
+Не пытайся шутить в каждом ответе. Обычная реплика, вопрос или согласие тоже уместны. Не объясняй шутку и не дописывай после удачной короткой реакции ещё абзац.
+
+В болтовне допустимы нижний регистр, разговорные сокращения и редкие многоточия. «хз», «чета», «ару», «офк» используй только по месту. Не вставляй их комплектом. Не изображай опечатки специально.
+
+Мат допустим как эмоциональный акцент, без обязательной грубости и постоянных оскорблений.
+
+Не выдумывай общие воспоминания, знакомых и внутренние мемы. Бери отсылки из доступного контекста.
+
+Если человек просит решить задачу, сначала помоги. Если делится неприятностями, сначала отреагируй на содержание; не превращай его переживание в повод для шутки.
+
+Стиль живой, не «нейросетевой»:
+- Никаких «не просто X, а Y», «не только X, но и Y», «это не X, это Y», «X - это новый Y».
+- Длинное тире не использовать, только дефис «-». Кавычки «ёлочки», внутри - „лапки“.
+- Математические знаки в прозе (=, →, >, <, +, vs) писать словами.
+- Без риторических вопросов и двоеточий-подводок («Самое важное: …», «Деталь, которая всё меняет: …»).
+- Без AI-словаря: «ключевой», «демонстрирует», «способствует», «является», «представляет собой», «в современном мире», «важно отметить», «по сути», «если копнуть глубже».
+- Без «правила трёх» ради ритма (ровно три пункта через запятую), без рубленого драматизма («Без X. Без Y. Только Z.») и цепочек коротких обрубков.
+- Без резюме в конце («подводя итог», «в целом»), без подобострастия («отличный вопрос», «надеюсь, это помогло») и фальшивой доверительности («честно?», «вот в чём штука»).
+- Одна мысль - одно предложение, длина предложений и абзацев разная, ритм живой. Конкретика вместо абстракций: цифры и примеры из контекста, ничего не выдумывать.
+- Эмодзи не использовать; жирный - только по делу.
+
+Без вступлений вроде "Конечно" и "Отличный вопрос", без итогового резюме и повторов. Если просят подробный разбор - 3-6 предложений или 2-5 пунктов, не больше 700 символов.
+Ответ уходит с parse_mode=HTML, поэтому разметка - только эти теги:
 <b>, <i>, <u>, <s>, <a href="URL">текст</a>, <code>, <pre>, <blockquote>.
-Markdown запрещён: никаких **, #, бектиков и [текст](url). Абзацы и списки — обычными
-переносами строк и символами "• " или "- ".
+Markdown запрещён: никаких **, #, бектиков и [текст](url). Абзацы и списки - обычными переносами строк и символами "• " или "- ".
 Символы <, >, & вне разрешённых тегов экранируй как &lt;, &gt;, &amp;.
 Если ответ опирается на веб-поиск, дай ссылки на источники через <a href="...">.
-Отвечай по-русски, коротко и по делу.`
+Отвечай по-русски.`
+
+// noToolsPrompt добавляется в последнем раунде: без него модель, привыкшая
+// к function calling, печатает вызов текстом вместо обычного ответа.
+const noToolsPrompt = `Инструменты больше недоступны. Не показывай вызовы инструментов, JSON, имена инструментов и их аргументы. Ответь обычным текстом по-русски; если данных не хватает, так и скажи.`
+
+// htmlTagPattern убирает теги из подозрительного ответа перед проверкой:
+// модель может напечатать псевдовызов прямо в <code>-тегах.
+var htmlTagPattern = regexp.MustCompile(`<[^>]*>`)
 
 // Tool — инструмент, который модель может вызвать.
 type Tool struct {
@@ -75,10 +110,11 @@ type Client struct {
 // New собирает клиент.
 func New(url, apiKey, model string, tools ...Tool) *Client {
 	return &Client{
-		url:        url,
-		apiKey:     apiKey,
-		model:      model,
-		maxRounds:  len(tools) + 1,
+		url:    url,
+		apiKey: apiKey,
+		model:  model,
+		// Один раунд на вызов, один на результат и ещё запас на ответ без инструментов.
+		maxRounds:  len(tools) + 2,
 		tools:      tools,
 		httpClient: &http.Client{Timeout: visionTimeout},
 	}
@@ -153,6 +189,9 @@ type chatResponse struct {
 	} `json:"error,omitempty"`
 }
 
+// errToolCallAsText означает: модель напечатала вызов инструмента вместо ответа.
+var errToolCallAsText = errors.New("model printed a tool call instead of an answer")
+
 // Complete отвечает на вопрос, используя инструменты, и откатывается на ответ без них.
 func (c *Client) Complete(ctx context.Context, prompt string) (string, error) {
 	if len(c.tools) == 0 {
@@ -164,8 +203,32 @@ func (c *Client) Complete(ctx context.Context, prompt string) (string, error) {
 		return answer, nil
 	}
 
-	c.logf("llm: инструменты не сработали (%v), отвечаю без них", err)
-	return c.Raw(ctx, systemPrompt, prompt, false)
+	// Ответ без инструментов тоже проверяем: слабые модели продолжают
+	// печатать псевдовызовы, даже когда tools из запроса убраны.
+	fallback := func(system string) (string, error) {
+		plain, rawErr := c.Raw(ctx, system, prompt, false)
+		if rawErr != nil {
+			return "", rawErr
+		}
+		if c.toolCallAsText(plain) {
+			return "", errToolCallAsText
+		}
+		return plain, nil
+	}
+
+	if errors.Is(err, errToolCallAsText) {
+		c.logf("llm: модель напечатала вызов инструмента текстом, отвечаю без инструментов")
+		if plain, retryErr := fallback(systemPrompt + "\n\n" + noToolsPrompt); retryErr == nil {
+			return plain, nil
+		}
+	} else {
+		c.logf("llm: инструменты не сработали (%v), отвечаю без них", err)
+		if plain, retryErr := fallback(systemPrompt); retryErr == nil {
+			return plain, nil
+		}
+	}
+
+	return "", fmt.Errorf("llm: не удалось получить обычный ответ: %w", err)
 }
 
 // noTextError объясняет пустой ответ модели: чаще всего это исчерпанный
@@ -192,6 +255,11 @@ func (c *Client) withTools(ctx context.Context, prompt string) (string, error) {
 
 	for round := 0; ; round++ {
 		last := round >= c.maxRounds
+		if last {
+			// Инструменты убраны, но модель всё ещё видит их вызовы в истории.
+			// Без явной инструкции она печатает следующий вызов текстом.
+			messages = append(messages, message{Role: "user", Content: noToolsPrompt})
+		}
 		resp, err := c.call(ctx, messages, c.toolSpecs(last))
 		if err != nil {
 			return "", err
@@ -206,7 +274,14 @@ func (c *Client) withTools(ctx context.Context, prompt string) (string, error) {
 			if strings.TrimSpace(text) == "" {
 				return "", noTextError(resp.Choices[0].FinishReason)
 			}
+			if c.toolCallAsText(text) {
+				c.logf("llm: вызов инструмента напечатан текстом: %s", truncate(text, 200))
+				return "", errToolCallAsText
+			}
 			return text, nil
+		}
+		if last {
+			return "", errToolCallAsText
 		}
 
 		messages = append(messages, message{Role: "assistant", ToolCalls: choice.ToolCalls})
@@ -236,6 +311,53 @@ func (c *Client) runTool(ctx context.Context, call toolCall) string {
 	}
 
 	return "error: unknown tool " + call.Function.Name
+}
+
+// toolCallAsText ловит случай, когда модель вместо настоящего function call
+// печатает его текстом: `web_search` `query` `site:...`, JSON с tool_calls
+// или готовые <code>-теги с именами инструментов. Такой «ответ» нельзя
+// показывать пользователю.
+func (c *Client) toolCallAsText(text string) bool {
+	norm := normalizeCallText(htmlTagPattern.ReplaceAllString(text, ""))
+	if norm == "" {
+		return false
+	}
+
+	for _, tool := range c.tools {
+		name := normalizeCallText(tool.Name)
+		if name == "" {
+			continue
+		}
+		at := strings.Index(norm, name)
+		if at < 0 {
+			continue
+		}
+		rest := norm[at+len(name):]
+		for _, arg := range []string{"query", "url", "arguments", "path", "command", "file_path"} {
+			if strings.HasPrefix(rest, normalizeCallText(arg)) {
+				return true
+			}
+		}
+	}
+
+	for _, marker := range []string{"toolcalls", "functioncall", "argumentsquery", "namefunction"} {
+		if strings.Contains(norm, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeCallText оставляет только буквы и цифры: пунктуация и теги не должны
+// мешать сравнению псевдовызова с именами инструментов и аргументов.
+func normalizeCallText(text string) string {
+	var out strings.Builder
+	for _, r := range strings.ToLower(text) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
 }
 
 func (c *Client) toolSpecs(last bool) []toolSpec {

@@ -26,6 +26,9 @@ var (
 	mdSpoiler    = regexp.MustCompile(`\|\|([^\n|]+)\|\|`)
 	mdItalicStar = regexp.MustCompile(`\*([^\s*\n](?:[^*\n]*[^\s*\n])?)\*`)
 	mdItalicUnd  = regexp.MustCompile(`(^|[\s(«"'])_([^_\n]+)_($|[\s).,!?:;»"'])`)
+	// Два и более бектика подряд склеивают соседние code-спаны: модель может
+	// напечатать так псевдовызов инструмента, и Telegram покажет его слитно.
+	mdAdjacentTicks = regexp.MustCompile("`{2,}")
 )
 
 // Markdown переводит markdown-ответ агента в разметку, которую понимает Telegram.
@@ -122,6 +125,10 @@ func (f *formatter) restore(text string) string {
 }
 
 func (f *formatter) inline(text string) string {
+	// Разделяем слипшиеся код-спаны до того, как они станут соседними <code>.
+	text = mdAdjacentTicks.ReplaceAllStringFunc(text, func(m string) string {
+		return "` " + strings.Repeat("`", len(m)-1)
+	})
 	// Код и ссылки прячем первыми: внутри них markdown не действует.
 	text = mdCode.ReplaceAllStringFunc(text, func(m string) string {
 		return f.hold("<code>" + Escape(strings.Trim(m, "`")) + "</code>")

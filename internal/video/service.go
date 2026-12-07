@@ -4,6 +4,8 @@ import (
 	"context"
 	"log"
 	"os"
+
+	tclean "github.com/soulfire330/superhikkabot/internal/transcript"
 )
 
 // Service отвечает по содержимому видео: речь и кадры по первому вопросу.
@@ -44,7 +46,7 @@ func (s *Service) Context(ctx context.Context, chatID int64, messageID int) (*Co
 			s.logger.Printf("video: STT не сработал: %v", err)
 		} else {
 			transcript = text
-			s.store.SaveTranscript(chatID, messageID, text)
+			s.store.SaveTranscript(chatID, messageID, tclean.Clean(text))
 		}
 	}
 
@@ -53,7 +55,7 @@ func (s *Service) Context(ctx context.Context, chatID int64, messageID int) (*Co
 		return nil, false
 	}
 
-	return &Context{Transcript: transcript, Frames: frames, Duration: snapshot.Duration}, true
+	return &Context{Transcript: tclean.Clean(transcript), Frames: frames, Duration: snapshot.Duration}, true
 }
 
 func readFrames(paths []string) [][]byte {

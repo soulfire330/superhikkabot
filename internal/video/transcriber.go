@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/soulfire330/superhikkabot/internal/proxy"
+	"github.com/soulfire330/superhikkabot/internal/transcript"
 )
 
 const (
@@ -148,7 +149,7 @@ func joinSegments(fallback string, segments []struct {
 	AvgLogprob   float64 `json:"avg_logprob"`
 }) string {
 	if len(segments) == 0 {
-		return strings.TrimSpace(fallback)
+		return transcript.Clean(fallback)
 	}
 
 	parts := make([]string, 0, len(segments))
@@ -157,7 +158,7 @@ func joinSegments(fallback string, segments []struct {
 		if segment.NoSpeechProb > 0.5 || segment.AvgLogprob < -1.0 {
 			continue
 		}
-		if text := strings.TrimSpace(segment.Text); text != "" {
+		if text := transcript.Clean(segment.Text); text != "" {
 			parts = append(parts, text)
 		}
 	}

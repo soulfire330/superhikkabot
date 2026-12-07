@@ -39,12 +39,14 @@ func (r *Runner) Deploy(ctx context.Context, note string) (string, error) {
 	// Явно cmd и internal, а не ./...: в data/ живёт GOMODCACHE (HOME юнита),
 	// и обход ./... натыкается на модули из кэша.
 	if err := r.command(ctx, "go", "vet", "./cmd/...", "./internal/..."); err != nil {
-		return "go vet failed, staying on the old binary:\n" + err.Error(), nil
+		return "", fmt.Errorf("go vet failed, staying on the old binary: %w", err)
 	}
 
 	target := filepath.Join(filepath.Dir(exe), newBinary)
+	_ = os.Remove(target)
 	if err := r.command(ctx, "go", "build", "-o", target, "./cmd/bot"); err != nil {
-		return "build failed, staying on the old binary:\n" + err.Error(), nil
+		_ = os.Remove(target)
+		return "", fmt.Errorf("build failed, staying on the old binary: %w", err)
 	}
 
 	previous := filepath.Join(filepath.Dir(exe), prevBinary)
