@@ -136,7 +136,9 @@ systemctl enable --now superhikkabot
 
 1. агент правит код и коммитит;
 2. бот гоняет `go vet ./...` и `go build -o bin/bot.new ./cmd/bot`;
-3. при успехе: `bin/bot` → `bin/bot.prev`, новый бинарник на место, маркер `bin/boot.pending`, `syscall.Exec`.
+3. после успешной сборки — `git push origin HEAD`; ошибка push пишется в журнал,
+   но локальный деплой не отменяет;
+4. при успехе: `bin/bot` → `bin/bot.prev`, новый бинарник на место, маркер `bin/boot.pending`, `syscall.Exec`.
 
 Пока агент работает, сообщение-заглушка живёт: `internal/harness` отдаёт события
 pi (`tool_execution_start/end`, `thinking_start`, `text_start`) через `ProgressFunc`,
@@ -146,9 +148,9 @@ pi (`tool_execution_start/end`, `thinking_start`, `text_start`) через `Prog
 прогон.
 
 Если `go vet` или сборка не прошли — бот остаётся на старом бинарнике и пишет причину
-в чат. Если новый бинарник упал до рабочего состояния, при следующем старте
-`harness.CheckBoot` уводит процесс на `bin/bot.prev` и снимает маркер. Для этого у
-юнита должен быть `Restart=always`.
+в чат. Авто-откат отключён: если новый бинарник не поднялся, вернуть вручную
+`cp bin/bot.prev bin/bot` и перезапустить. Для автозапуска у юнита должен быть
+`Restart=always`.
 
 `harness.deploy = false` отключает шаг сборки: агент просто правит код, перезапуск
 остаётся на человеке.
