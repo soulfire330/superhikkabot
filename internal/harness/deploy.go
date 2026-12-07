@@ -49,6 +49,12 @@ func (r *Runner) Deploy(ctx context.Context, note string) (string, error) {
 		return "", fmt.Errorf("build failed, staying on the old binary: %w", err)
 	}
 
+	// Публикуем только то, что собралось. Ошибка push не должна мешать
+	// локальному деплою: бот важнее GitHub.
+	if err := r.command(ctx, "git", "push", "origin", "HEAD"); err != nil {
+		r.logger.Printf("harness: git push не удался, деплой продолжаю: %v", err)
+	}
+
 	previous := filepath.Join(filepath.Dir(exe), prevBinary)
 	_ = os.Remove(previous)
 	if err := os.Rename(exe, previous); err != nil {
