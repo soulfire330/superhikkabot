@@ -284,3 +284,58 @@ func TestPDFDocument(t *testing.T) {
 		t.Error("сообщение без документа PDF-ом не считается")
 	}
 }
+
+func TestHandleEditUpdatesDialog(t *testing.T) {
+	store := dialog.NewStore()
+	router := New(Deps{
+		Config: &config.Config{Telegram: config.Telegram{AllowedChats: []int64{-100}}},
+		Dialog: store,
+	})
+	store.Record(-100, 12, 0, "старый текст", false)
+
+	router.HandleEdit(context.Background(), &models.Message{
+		ID:       12,
+		Chat:     models.Chat{ID: -100},
+		From:     &models.User{ID: 5},
+		Text:     "исправленный текст",
+		EditDate: 1765100000,
+	})
+
+	if got := store.Context(-100, 12); got != "исправленный текст" {
+		t.Fatalf("dialog = %q", got)
+	}
+}
+
+func TestMediaType(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  *models.Message
+		want string
+	}{
+		{"photo", &models.Message{Photo: []models.PhotoSize{{}}}, "photo"},
+		{"video", &models.Message{Video: &models.Video{}}, "video"},
+		{"document", &models.Message{Document: &models.Document{}}, "document"},
+		{"none", &models.Message{}, ""},
+	}
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			if got := mediaType(item.msg); got != item.want {
+				t.Fatalf("mediaType = %q, хотели %q", got, item.want)
+			}
+		})
+	}
+}
+
+func TestForwardInfoChannel(t *testing.T) {
+	info := forwardInfo(&models.MessageOrigin{
+		Type: models.MessageOriginTypeChannel,
+		MessageOriginChannel: &models.MessageOriginChannel{
+			Chat:      models.Chat{ID: -100, Title: "News"},
+			MessageID: 7,
+			Date:      1765100000,
+		},
+	})
+	if info["chat_id"] != int64(-100) || info["chat_title"] != "News" || info["message_id"] != 7 {
+		t.Fatalf("forwardInfo = %+v", info)
+	}
+}

@@ -91,6 +91,9 @@ func main() {
 		OnMessage: func(ctx context.Context, msg *models.Message) {
 			router.Handle(ctx, msg)
 		},
+		OnEditedMessage: func(ctx context.Context, msg *models.Message) {
+			router.HandleEdit(ctx, msg)
+		},
 	})
 	cancelInit()
 	if err != nil {

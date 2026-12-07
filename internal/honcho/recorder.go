@@ -17,16 +17,19 @@ import (
 
 // Event — одно сообщение, которое надо записать в Honcho.
 type Event struct {
-	Kind      string    `json:"kind"` // human | bot
-	ChatID    int64     `json:"chat_id"`
-	MessageID int       `json:"message_id"`
-	PeerID    string    `json:"peer_id"`
-	Name      string    `json:"name,omitempty"`
-	Username  string    `json:"username,omitempty"`
-	Text      string    `json:"text"`
-	CreatedAt time.Time `json:"created_at"`
-	ReplyTo   int       `json:"reply_to,omitempty"`
-	ThreadID  int       `json:"thread_id,omitempty"`
+	Kind      string         `json:"kind"` // human | bot
+	ChatID    int64          `json:"chat_id"`
+	MessageID int            `json:"message_id"`
+	PeerID    string         `json:"peer_id"`
+	Name      string         `json:"name,omitempty"`
+	Username  string         `json:"username,omitempty"`
+	Text      string         `json:"text"`
+	CreatedAt time.Time      `json:"created_at"`
+	ReplyTo   int            `json:"reply_to,omitempty"`
+	ThreadID  int            `json:"thread_id,omitempty"`
+	MediaType string         `json:"media_type,omitempty"`
+	Forward   map[string]any `json:"forward_from,omitempty"`
+	EditDate  time.Time      `json:"edit_date,omitempty"`
 }
 
 // RecorderConfig — параметры очереди одного чата.
@@ -459,12 +462,14 @@ func (r *Recorder) skipExisting(pending []pendingEvent) ([]pendingEvent, error) 
 			out = append(out, pending[i:]...)
 			break
 		}
-		found, err := r.client.FindMessages(ctx, sessionID, map[string]any{
-			"metadata": map[string]any{
-				"tg_chat_id":    pe.event.ChatID,
-				"tg_message_id": pe.event.MessageID,
-			},
-		})
+		filter := map[string]any{
+			"tg_chat_id":    pe.event.ChatID,
+			"tg_message_id": pe.event.MessageID,
+		}
+		if !pe.event.EditDate.IsZero() {
+			filter["edit_date"] = editStamp(pe.event.EditDate)
+		}
+		found, err := r.client.FindMessages(ctx, sessionID, map[string]any{"metadata": filter})
 		if err != nil {
 			return nil, err
 		}
@@ -633,12 +638,28 @@ func messageFor(ev Event) Message {
 	if ev.ThreadID != 0 {
 		metadata["thread_id"] = ev.ThreadID
 	}
+	if ev.MediaType != "" {
+		metadata["media_type"] = ev.MediaType
+	}
+	if len(ev.Forward) > 0 {
+		metadata["forward_from"] = ev.Forward
+	}
+	if !ev.EditDate.IsZero() {
+		metadata["edited"] = true
+		metadata["edit_date"] = editStamp(ev.EditDate)
+	}
 	return Message{
 		PeerID:    ev.PeerID,
 		Content:   ev.Text,
 		CreatedAt: ev.CreatedAt.UTC().Format(time.RFC3339Nano),
 		Metadata:  metadata,
 	}
+}
+
+// editStamp — стабильная строка времени правки: по ней же дедуп отличает
+// исправление от исходного сообщения с тем же tg_message_id.
+func editStamp(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 func contains(list []string, value string) bool {

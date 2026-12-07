@@ -44,10 +44,11 @@ func separateAdjacentCode(text string) string {
 
 // Options — параметры клиента.
 type Options struct {
-	Token     string
-	Transport http.RoundTripper
-	Logger    *log.Logger
-	OnMessage func(context.Context, *models.Message)
+	Token           string
+	Transport       http.RoundTripper
+	Logger          *log.Logger
+	OnMessage       func(context.Context, *models.Message)
+	OnEditedMessage func(context.Context, *models.Message)
 }
 
 // Client отправляет сообщения и знает, что именно он отправил.
@@ -70,10 +71,16 @@ func New(ctx context.Context, opts Options) (*Client, error) {
 			opts.Logger.Printf("telegram: %v", err)
 		}),
 		bot.WithDefaultHandler(func(ctx context.Context, _ *bot.Bot, update *models.Update) {
-			if update == nil || update.Message == nil || opts.OnMessage == nil {
+			if update == nil {
 				return
 			}
-			opts.OnMessage(ctx, update.Message)
+			if update.Message != nil && opts.OnMessage != nil {
+				opts.OnMessage(ctx, update.Message)
+				return
+			}
+			if update.EditedMessage != nil && opts.OnEditedMessage != nil {
+				opts.OnEditedMessage(ctx, update.EditedMessage)
+			}
 		}),
 	}
 	if opts.Transport != nil {

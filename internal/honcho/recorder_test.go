@@ -193,12 +193,25 @@ func TestMessageForMetadata(t *testing.T) {
 		CreatedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC),
 		ReplyTo:   41,
 		ThreadID:  7,
+		MediaType: "photo",
+		Forward:   map[string]any{"type": "channel", "chat_id": int64(-100), "chat_title": "News"},
+		EditDate:  time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC),
 	})
 	if message.Metadata["tg_chat_id"] != int64(-1001) || message.Metadata["tg_message_id"] != 42 {
 		t.Errorf("metadata: %+v", message.Metadata)
 	}
 	if message.Metadata["reply_to"] != 41 || message.Metadata["thread_id"] != 7 {
 		t.Errorf("reply/thread: %+v", message.Metadata)
+	}
+	if message.Metadata["media_type"] != "photo" {
+		t.Errorf("media_type: %+v", message.Metadata)
+	}
+	forward, _ := message.Metadata["forward_from"].(map[string]any)
+	if forward["type"] != "channel" || forward["chat_title"] != "News" {
+		t.Errorf("forward_from: %+v", message.Metadata["forward_from"])
+	}
+	if message.Metadata["edited"] != true || message.Metadata["edit_date"] != "2026-12-07T11:00:00Z" {
+		t.Errorf("edit metadata: %+v", message.Metadata)
 	}
 	if message.CreatedAt != "2026-12-07T10:00:00Z" {
 		t.Errorf("created_at = %q", message.CreatedAt)

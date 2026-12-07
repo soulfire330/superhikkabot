@@ -221,6 +221,11 @@ func (b *Bot) observeMemory(msg *models.Message, raw string) {
 	if msg.Date != 0 {
 		created = time.Unix(int64(msg.Date), 0)
 	}
+	editDate := time.Time{}
+	if msg.EditDate != 0 {
+		editDate = time.Unix(int64(msg.EditDate), 0)
+		created = editDate
+	}
 
 	b.deps.Memory.Observe(honcho.Event{
 		Kind:      "human",
@@ -233,7 +238,103 @@ func (b *Bot) observeMemory(msg *models.Message, raw string) {
 		CreatedAt: created,
 		ReplyTo:   replyID(msg),
 		ThreadID:  msg.MessageThreadID,
+		MediaType: mediaType(msg),
+		Forward:   forwardInfo(msg.ForwardOrigin),
+		EditDate:  editDate,
 	})
+}
+
+// HandleEdit пишет правку сообщения в память отдельным сообщением-исправлением:
+// content в Honcho не редактируется, а metadata.edit_date отличает её от исходника.
+func (b *Bot) HandleEdit(ctx context.Context, msg *models.Message) {
+	if msg == nil || msg.From == nil || msg.From.IsBot || !b.allowed(msg) {
+		return
+	}
+	raw := messageText(msg)
+	if raw == "" {
+		return
+	}
+	if b.deps.Dialog != nil {
+		b.deps.Dialog.UpdateText(msg.Chat.ID, msg.ID, raw)
+	}
+	b.observeMemory(msg, raw)
+}
+
+// mediaType возвращает тип вложения, если текст — подпись к медиа.
+func mediaType(msg *models.Message) string {
+	switch {
+	case len(msg.Photo) > 0:
+		return "photo"
+	case msg.Video != nil:
+		return "video"
+	case msg.VideoNote != nil:
+		return "video_note"
+	case msg.Animation != nil:
+		return "animation"
+	case msg.Audio != nil:
+		return "audio"
+	case msg.Voice != nil:
+		return "voice"
+	case msg.Document != nil:
+		return "document"
+	case msg.Sticker != nil:
+		return "sticker"
+	case msg.Poll != nil:
+		return "poll"
+	case msg.Location != nil:
+		return "location"
+	case msg.Contact != nil:
+		return "contact"
+	case msg.LivePhoto != nil:
+		return "live_photo"
+	default:
+		return ""
+	}
+}
+
+// forwardInfo описывает источник пересланного сообщения для metadata.
+func forwardInfo(origin *models.MessageOrigin) map[string]any {
+	if origin == nil {
+		return nil
+	}
+
+	info := map[string]any{"type": string(origin.Type)}
+	switch origin.Type {
+	case models.MessageOriginTypeUser:
+		if o := origin.MessageOriginUser; o != nil {
+			info["date"] = time.Unix(int64(o.Date), 0).UTC().Format(time.RFC3339)
+			info["user_id"] = o.SenderUser.ID
+			info["name"] = userLabel(&o.SenderUser)
+			if o.SenderUser.Username != "" {
+				info["username"] = o.SenderUser.Username
+			}
+		}
+	case models.MessageOriginTypeHiddenUser:
+		if o := origin.MessageOriginHiddenUser; o != nil {
+			info["date"] = time.Unix(int64(o.Date), 0).UTC().Format(time.RFC3339)
+			info["name"] = o.SenderUserName
+		}
+	case models.MessageOriginTypeChat:
+		if o := origin.MessageOriginChat; o != nil {
+			info["date"] = time.Unix(int64(o.Date), 0).UTC().Format(time.RFC3339)
+			info["chat_id"] = o.SenderChat.ID
+			info["chat_title"] = o.SenderChat.Title
+			if o.AuthorSignature != nil {
+				info["author_signature"] = *o.AuthorSignature
+			}
+		}
+	case models.MessageOriginTypeChannel:
+		if o := origin.MessageOriginChannel; o != nil {
+			info["date"] = time.Unix(int64(o.Date), 0).UTC().Format(time.RFC3339)
+			info["chat_id"] = o.Chat.ID
+			info["chat_title"] = o.Chat.Title
+			info["message_id"] = o.MessageID
+			if o.AuthorSignature != nil {
+				info["author_signature"] = *o.AuthorSignature
+			}
+		}
+	}
+	return info
 }
 
 func isPrivate(msg *models.Message) bool {
