@@ -177,13 +177,14 @@ func main() {
 	mediaService := media.NewService(
 		tgClient,
 		media.NewCLIDownloader(media.CLIConfig{
-			YTDLP:       cfg.Media.YTDLP,
-			GalleryDL:   cfg.Media.GalleryDL,
-			Proxy:       cfg.Media.Proxy,
-			CookiesFile: cfg.Media.CookiesFile,
-			MaxFileSize: cfg.Media.MaxFileSize,
-			MaxDuration: cfg.Media.MaxDuration,
-			Retries:     cfg.Media.Retries,
+			YTDLP:             cfg.Media.YTDLP,
+			GalleryDL:         cfg.Media.GalleryDL,
+			Proxy:             cfg.Media.Proxy,
+			CookiesFile:       cfg.Media.CookiesFile,
+			MaxFileSize:       cfg.Media.MaxFileSize,
+			MaxDuration:       cfg.Media.MaxDuration,
+			Retries:           cfg.Media.Retries,
+			TikTokFallbackURL: cfg.Media.TikTokFallbackURL,
 		}),
 		media.Config{
 			TempDir: cfg.Media.Dir,

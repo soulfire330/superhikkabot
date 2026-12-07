@@ -34,6 +34,9 @@ max_duration = 600
 # Дополнительные попытки при временных сетевых ошибках (сброс соединения, таймаут).
 retries = 2
 timeout = "10m"
+# Резолвер TikTok на случай, когда сам TikTok отдаёт пост только части
+# регионов (status code 10231). Пусто — fallback выключен.
+tiktok_fallback_url = "https://www.tikwm.com/api/"
 # Один прокси на всё медиа: yt-dlp, gallery-dl и резолв коротких ссылок.
 # proxy = "http://127.0.0.1:1080"
 # cookies_file = "./data/cookies.txt"

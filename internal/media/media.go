@@ -62,6 +62,9 @@ var (
 	ErrTooLong = errors.New("video is too long")
 	// ErrNoMedia — инструмент ничего не скачал.
 	ErrNoMedia = errors.New("no media found")
+	// ErrUnavailable — пост существует, но недоступен: удалён, приватный или
+	// заблокирован для региона, из которого бот качает.
+	ErrUnavailable = errors.New("media is unavailable")
 )
 
 // VideoSaver сохраняет артефакты скачанного видео для будущих вопросов.

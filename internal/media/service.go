@@ -255,6 +255,8 @@ func failText(err error) string {
 		return "⚠️ The video is too long."
 	case errors.Is(err, ErrNoMedia):
 		return "⚠️ The link opened, but there is no media there."
+	case errors.Is(err, ErrUnavailable):
+		return "⚠️ This post is unavailable: it may have been deleted, made private, or blocked in the bot's region."
 	case errors.Is(err, context.DeadlineExceeded):
 		return "⚠️ The download timed out."
 	default:

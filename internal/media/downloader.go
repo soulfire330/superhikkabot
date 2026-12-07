@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,9 @@ type CLIConfig struct {
 	MaxDuration int
 	// Retries — сколько дополнительных попыток делать при временных сетевых ошибках.
 	Retries int
+	// TikTokFallbackURL — публичный JSON-резолвер TikTok на случай, когда сам
+	// TikTok отдаёт видео только части регионов. Пусто — fallback выключен.
+	TikTokFallbackURL string
 }
 
 // CLIDownloader скачивает медиа через yt-dlp (видео) и gallery-dl (фото).
@@ -180,7 +184,11 @@ func (d *CLIDownloader) downloadVideo(ctx context.Context, target Target, dir st
 	}
 
 	if err := d.runWithRetries(ctx, d.cfg.YTDLP, d.ytdlpArgs(target, dir)); err != nil {
-		return Downloaded{}, err
+		got, fallbackErr := d.tiktokFallback(ctx, target, dir, err)
+		if fallbackErr == nil {
+			return got, nil
+		}
+		return Downloaded{}, fallbackErr
 	}
 
 	files := collectFiles(dir, videoExtensions)
@@ -210,7 +218,11 @@ func (d *CLIDownloader) downloadPhotos(ctx context.Context, target Target, dir s
 	}
 
 	if err := d.runWithRetries(ctx, d.cfg.GalleryDL, d.galleryArgs(target, dir)); err != nil {
-		return Downloaded{}, err
+		got, fallbackErr := d.tiktokFallback(ctx, target, dir, err)
+		if fallbackErr == nil {
+			return got, nil
+		}
+		return Downloaded{}, fallbackErr
 	}
 
 	images := collectFiles(dir, imageExtensions)
@@ -308,6 +320,228 @@ func (d *CLIDownloader) validate(path string) error {
 	return nil
 }
 
+// tiktokFallback пробует другой путь, когда TikTok отдаёт пост только части
+// регионов. yt-dlp и gallery-dl в этом случае видят status code 10231/10204,
+// хотя сам пост существует.
+func (d *CLIDownloader) tiktokFallback(ctx context.Context, target Target, dir string, original error) (Downloaded, error) {
+	if target.Platform != PlatformTikTok || !isTikTokUnavailable(original) {
+		return Downloaded{}, original
+	}
+	if d.cfg.TikTokFallbackURL == "" {
+		return Downloaded{}, fmt.Errorf("%w: %v", ErrUnavailable, original)
+	}
+
+	got, err := d.downloadTikTokFallback(ctx, target, dir)
+	if err == nil {
+		return got, nil
+	}
+
+	log.Printf("media: TikTok fallback не сработал: %v (исходная ошибка: %v)", err, original)
+	return Downloaded{}, fmt.Errorf("%w: %v", ErrUnavailable, original)
+}
+
+func isTikTokUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	msg := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"status code 10231", // регион/платный доступ
+		"status code 10204", // TikTok не отдаёт пост этому IP
+		"region locked",
+		"video not available",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+type tikwmResponse struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
+	Data struct {
+		Play     string   `json:"play"`
+		HDPlay   string   `json:"hdplay"`
+		WMPlay   string   `json:"wmplay"`
+		Duration int      `json:"duration"`
+		Images   []string `json:"images"`
+	} `json:"data"`
+}
+
+func (d *CLIDownloader) downloadTikTokFallback(ctx context.Context, target Target, dir string) (Downloaded, error) {
+	payload, err := d.fetchTikTokFallback(ctx, target.URL)
+	if err != nil {
+		return Downloaded{}, err
+	}
+	data := payload.Data
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return Downloaded{}, fmt.Errorf("creating temp directory: %w", err)
+	}
+
+	if len(data.Images) > 0 {
+		var paths []string
+		for i, imageURL := range data.Images {
+			path := filepath.Join(dir, fmt.Sprintf("tiktok-%02d.jpg", i+1))
+			if err := d.downloadFile(ctx, imageURL, path, maxPhotoSize); err != nil {
+				if errors.Is(err, ErrTooLarge) {
+					continue
+				}
+				return Downloaded{}, err
+			}
+			paths = append(paths, path)
+		}
+		if len(paths) == 0 {
+			return Downloaded{}, fmt.Errorf("%w: all photos are larger than 10 MB", ErrTooLarge)
+		}
+		return Downloaded{Kind: KindPhoto, ImagePaths: paths}, nil
+	}
+
+	mediaURL := data.HDPlay
+	if mediaURL == "" {
+		mediaURL = data.Play
+	}
+	if mediaURL == "" {
+		mediaURL = data.WMPlay
+	}
+	if mediaURL == "" {
+		return Downloaded{}, fmt.Errorf("%w: TikTok fallback returned no video URL", ErrNoMedia)
+	}
+
+	path := filepath.Join(dir, "tiktok-fallback.mp4")
+	if err := d.downloadFile(ctx, mediaURL, path, d.cfg.MaxFileSize); err != nil {
+		return Downloaded{}, err
+	}
+	if err := d.validate(path); err != nil {
+		return Downloaded{}, err
+	}
+
+	width, height, duration, err := probeVideo(ctx, path)
+	if err != nil {
+		return Downloaded{}, err
+	}
+	if duration == 0 {
+		duration = data.Duration
+	}
+	if d.cfg.MaxDuration > 0 && duration > d.cfg.MaxDuration {
+		return Downloaded{}, fmt.Errorf("%w: %d seconds", ErrTooLong, duration)
+	}
+
+	return Downloaded{Kind: KindVideo, VideoPath: path, Width: width, Height: height, Duration: duration}, nil
+}
+
+func (d *CLIDownloader) fetchTikTokFallback(ctx context.Context, targetURL string) (*tikwmResponse, error) {
+	endpoint, err := url.Parse(d.cfg.TikTokFallbackURL)
+	if err != nil {
+		return nil, fmt.Errorf("TikTok fallback URL: %w", err)
+	}
+	query := endpoint.Query()
+	query.Set("url", targetURL)
+	query.Set("hd", "1")
+	endpoint.RawQuery = query.Encode()
+
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			if err := sleepContext(ctx, 1500*time.Millisecond); err != nil {
+				return nil, lastErr
+			}
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+		req.Header.Set("Accept", "application/json")
+
+		resp, err := d.httpClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("TikTok fallback: %w", err)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("TikTok fallback: %w", readErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("TikTok fallback: HTTP %d", resp.StatusCode)
+		}
+
+		var payload tikwmResponse
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, fmt.Errorf("TikTok fallback: %w", err)
+		}
+		if payload.Code == 0 {
+			if len(payload.Data.Images) == 0 && payload.Data.Play == "" &&
+				payload.Data.HDPlay == "" && payload.Data.WMPlay == "" {
+				return nil, fmt.Errorf("%w: TikTok fallback returned no media", ErrNoMedia)
+			}
+			return &payload, nil
+		}
+
+		lastErr = fmt.Errorf("TikTok fallback: %s", payload.Msg)
+		if !strings.Contains(strings.ToLower(payload.Msg), "limit") {
+			return nil, lastErr
+		}
+	}
+
+	return nil, lastErr
+}
+
+func (d *CLIDownloader) downloadFile(ctx context.Context, rawURL, path string, limit int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", "https://www.tiktok.com/")
+
+	client := *d.httpClient
+	client.Timeout = 10 * time.Minute
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("downloading TikTok media: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("downloading TikTok media: HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > limit {
+		return fmt.Errorf("%w: %d bytes", ErrTooLarge, resp.ContentLength)
+	}
+
+	file, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("creating media file: %w", err)
+	}
+
+	written, copyErr := io.Copy(file, io.LimitReader(resp.Body, limit+1))
+	closeErr := file.Close()
+	if copyErr != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("downloading TikTok media: %w", copyErr)
+	}
+	if closeErr != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("writing media file: %w", closeErr)
+	}
+	if written > limit {
+		_ = os.Remove(path)
+		return fmt.Errorf("%w: %d bytes", ErrTooLarge, written)
+	}
+	if written == 0 {
+		_ = os.Remove(path)
+		return fmt.Errorf("%w: empty media file", ErrNoMedia)
+	}
+
+	return nil
+}
+
 // runWithRetries запускает CLI и повторяет попытку при временных сетевых сбоях.
 func (d *CLIDownloader) runWithRetries(ctx context.Context, bin string, args []string) error {
 	attempts := d.cfg.Retries + 1
@@ -364,7 +598,8 @@ func isTransientError(err error) bool {
 		return false
 	}
 	if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooLong) ||
-		errors.Is(err, ErrNoMedia) || errors.Is(err, ErrUnsupported) {
+		errors.Is(err, ErrNoMedia) || errors.Is(err, ErrUnsupported) ||
+		errors.Is(err, ErrUnavailable) {
 		return false
 	}
 

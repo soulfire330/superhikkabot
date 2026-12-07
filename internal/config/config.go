@@ -67,6 +67,8 @@ type Media struct {
 	MaxDuration int    `toml:"max_duration"`
 	Retries     int    `toml:"retries"`
 	Timeout     string `toml:"timeout"`
+	// TikTokFallbackURL — резолвер TikTok на случай региональной блокировки.
+	TikTokFallbackURL string `toml:"tiktok_fallback_url"`
 }
 
 type Video struct {
@@ -112,13 +114,14 @@ func defaults() Config {
 			BaseURL: "https://api.firecrawl.dev",
 		},
 		Media: Media{
-			Dir:         "./data/media",
-			YTDLP:       "yt-dlp",
-			GalleryDL:   "gallery-dl",
-			MaxFileSize: 50 << 20,
-			MaxDuration: 600,
-			Retries:     2,
-			Timeout:     "10m",
+			Dir:               "./data/media",
+			YTDLP:             "yt-dlp",
+			GalleryDL:         "gallery-dl",
+			MaxFileSize:       50 << 20,
+			MaxDuration:       600,
+			Retries:           2,
+			Timeout:           "10m",
+			TikTokFallbackURL: "https://www.tikwm.com/api/",
 		},
 		Video: Video{
 			Enabled:     true,

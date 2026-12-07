@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -120,4 +121,81 @@ func writeScript(t *testing.T, dir, content string) string {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	return path
+}
+
+func TestIsTikTokUnavailable(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"region", errors.New("ERROR: [TikTok] 1: Video not available, status code 10231"), true},
+		{"blocked", errors.New("ERROR: [TikTok] 1: Your IP address is blocked, status code 10204"), true},
+		{"gallery", errors.New("[tiktok][error] Region locked - Try downloading with a VPN/proxy connection"), true},
+		{"network", errors.New("connection reset by peer"), false},
+		{"private", errors.New("status code 10216"), false},
+		{"nil", nil, false},
+	}
+
+	for _, tc := range cases {
+		if got := isTikTokUnavailable(tc.err); got != tc.want {
+			t.Errorf("%s: isTikTokUnavailable = %v, ждали %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestTikTokFallbackDownloadsVideo(t *testing.T) {
+	mediaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("fake video bytes"))
+	}))
+	defer mediaServer.Close()
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("url"); got != "https://www.tiktok.com/@user/video/1" {
+			t.Errorf("url = %q", got)
+		}
+		_, _ = fmt.Fprintf(w, `{"code":0,"msg":"success","data":{"play":%q,"duration":13}}`, mediaServer.URL+"/video.mp4")
+	}))
+	defer apiServer.Close()
+
+	downloader := NewCLIDownloader(CLIConfig{
+		TikTokFallbackURL: apiServer.URL,
+		MaxFileSize:       1 << 20,
+		MaxDuration:       600,
+	})
+	target := Target{URL: "https://www.tiktok.com/@user/video/1", Platform: PlatformTikTok, Kind: KindVideo}
+
+	got, err := downloader.tiktokFallback(context.Background(), target, t.TempDir(),
+		errors.New("Video not available, status code 10231"))
+	if err != nil {
+		t.Fatalf("tiktokFallback: %v", err)
+	}
+	if got.Kind != KindVideo || got.Duration != 13 {
+		t.Fatalf("получили %+v, ждали видео на 13 секунд", got)
+	}
+	data, err := os.ReadFile(got.VideoPath)
+	if err != nil {
+		t.Fatalf("чтение файла: %v", err)
+	}
+	if string(data) != "fake video bytes" {
+		t.Errorf("содержимое = %q", data)
+	}
+}
+
+func TestTikTokFallbackDisabledIsUnavailable(t *testing.T) {
+	downloader := NewCLIDownloader(CLIConfig{})
+	target := Target{URL: "https://www.tiktok.com/@user/video/1", Platform: PlatformTikTok, Kind: KindVideo}
+
+	_, err := downloader.tiktokFallback(context.Background(), target, t.TempDir(),
+		errors.New("Video not available, status code 10231"))
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("ошибка = %v, ждали ErrUnavailable", err)
+	}
+}
+
+func TestFailTextUnavailable(t *testing.T) {
+	got := failText(fmt.Errorf("%w: TikTok status code 10231", ErrUnavailable))
+	if !strings.Contains(got, "unavailable") {
+		t.Errorf("failText = %q", got)
+	}
 }
