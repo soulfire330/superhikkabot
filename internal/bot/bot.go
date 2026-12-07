@@ -7,6 +7,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/soulfire330/superhikkabot/internal/dialog"
 	"github.com/soulfire330/superhikkabot/internal/digest"
 	"github.com/soulfire330/superhikkabot/internal/harness"
+	"github.com/soulfire330/superhikkabot/internal/honcho"
 	"github.com/soulfire330/superhikkabot/internal/llm"
 	"github.com/soulfire330/superhikkabot/internal/media"
 	"github.com/soulfire330/superhikkabot/internal/pdftext"
@@ -38,6 +40,7 @@ type Deps struct {
 	Photo   *photo.Service
 	Dialog  *dialog.Store
 	Harness *harness.Runner
+	Memory  *honcho.Memory
 	Logger  *log.Logger
 }
 
@@ -73,7 +76,8 @@ func (b *Bot) Handle(ctx context.Context, msg *models.Message) {
 		b.deps.Photo.Observe(msg)
 	}
 
-	text := messageText(msg)
+	raw := messageText(msg)
+	text := raw
 
 	mentioned := false
 	if text != "" {
@@ -89,6 +93,7 @@ func (b *Bot) Handle(ctx context.Context, msg *models.Message) {
 	}
 
 	b.deps.Dialog.Record(msg.Chat.ID, msg.ID, replyID(msg), text, false)
+	b.observeMemory(msg, raw)
 
 	if strings.HasPrefix(text, "/start") {
 		b.start(ctx, msg)
@@ -204,6 +209,31 @@ func messageText(msg *models.Message) string {
 		return text
 	}
 	return strings.TrimSpace(msg.Caption)
+}
+
+// observeMemory ставит входящее сообщение в очередь долговременной памяти.
+func (b *Bot) observeMemory(msg *models.Message, raw string) {
+	if b.deps.Memory == nil || msg == nil || msg.From == nil || msg.From.IsBot || raw == "" {
+		return
+	}
+
+	created := time.Now()
+	if msg.Date != 0 {
+		created = time.Unix(int64(msg.Date), 0)
+	}
+
+	b.deps.Memory.Observe(honcho.Event{
+		Kind:      "human",
+		ChatID:    msg.Chat.ID,
+		MessageID: msg.ID,
+		PeerID:    strconv.FormatInt(msg.From.ID, 10),
+		Name:      userLabel(msg.From),
+		Username:  msg.From.Username,
+		Text:      raw,
+		CreatedAt: created,
+		ReplyTo:   replyID(msg),
+		ThreadID:  msg.MessageThreadID,
+	})
 }
 
 func isPrivate(msg *models.Message) bool {
@@ -552,8 +582,9 @@ func (b *Bot) answer(ctx context.Context, msg *models.Message, question string) 
 		}
 	}
 
-	prompt := b.answerPrompt(msg, question)
+	prompt := b.answerPrompt(ctx, msg, question)
 
+	ctx = honcho.WithChat(ctx, msg.Chat.ID)
 	answer, err := b.deps.LLM.Complete(ctx, prompt)
 	if err != nil {
 		b.send(ctx, msg, "⚠️ "+tg.Escape(err.Error()))
@@ -563,9 +594,10 @@ func (b *Bot) answer(ctx context.Context, msg *models.Message, question string) 
 }
 
 // answerPrompt собирает промпт: сообщение-реплай отдельным блоком (его может
-// написать другой человек или бот), затем история ветки до этого реплая и вопрос.
+// написать другой человек или бот), затем история ветки до этого реплая,
+// память о собеседниках и вопрос.
 // Реплай не дублируется в истории: Context строится от его родителя.
-func (b *Bot) answerPrompt(msg *models.Message, question string) string {
+func (b *Bot) answerPrompt(ctx context.Context, msg *models.Message, question string) string {
 	var parts []string
 
 	if quoted := quotedReply(msg, b.botUsername()); quoted != "" {
@@ -579,8 +611,40 @@ func (b *Bot) answerPrompt(msg *models.Message, question string) string {
 		}
 	}
 
+	if memory := b.memoryPrompt(ctx, msg, question); memory != "" {
+		parts = append(parts, memory)
+	}
+
 	parts = append(parts, "Вопрос: "+question)
 	return strings.Join(parts, "\n\n")
+}
+
+// memoryPrompt подмешивает долговременную память об авторе сообщения и о том,
+// кому ответили. Если память выключена или пуста, блок не добавляется.
+func (b *Bot) memoryPrompt(ctx context.Context, msg *models.Message, question string) string {
+	if b.deps.Memory == nil || msg == nil {
+		return ""
+	}
+
+	refs := make([]honcho.PeerRef, 0, 2)
+	seen := make(map[string]bool, 2)
+	add := func(from *models.User) {
+		if from == nil || from.IsBot {
+			return
+		}
+		id := strconv.FormatInt(from.ID, 10)
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		refs = append(refs, honcho.PeerRef{ID: id, Label: userLabel(from)})
+	}
+	add(msg.From)
+	if msg.ReplyToMessage != nil {
+		add(msg.ReplyToMessage.From)
+	}
+
+	return b.deps.Memory.Prompt(ctx, msg.Chat.ID, refs, question)
 }
 
 // quotedReply описывает сообщение, на которое ответили, и его автора.
@@ -610,14 +674,26 @@ func replyAuthor(msg *models.Message, botUsername string) string {
 		return "Ассистент"
 	}
 
-	name := strings.TrimSpace(from.FirstName + " " + from.LastName)
-	if name == "" {
-		name = strings.TrimSpace(from.Username)
-	}
+	name := userLabel(from)
 	if name == "" {
 		return "Пользователь"
 	}
 	return "Пользователь " + name
+}
+
+// userLabel — человеческое имя для промпта и метаданных памяти.
+func userLabel(from *models.User) string {
+	if from == nil {
+		return ""
+	}
+	name := strings.TrimSpace(from.FirstName + " " + from.LastName)
+	if name == "" {
+		name = strings.TrimSpace(from.Username)
+	}
+	if name == "" && from.ID != 0 {
+		name = strconv.FormatInt(from.ID, 10)
+	}
+	return name
 }
 
 func (b *Bot) botUsername() string {

@@ -21,6 +21,7 @@ type Config struct {
 	Video     Video     `toml:"video"`
 	Photo     Photo     `toml:"photo"`
 	Harness   Harness   `toml:"harness"`
+	Honcho    Honcho    `toml:"honcho"`
 	Proxy     Proxy     `toml:"proxy"`
 }
 
@@ -105,6 +106,32 @@ type Harness struct {
 	Deploy     bool   `toml:"deploy"`
 }
 
+// Honcho — долговременная память группы на self-hosted Honcho.
+type Honcho struct {
+	Enabled bool `toml:"enabled"`
+	// BaseURL — адрес Honcho API, например http://10.20.20.74:8000.
+	BaseURL string `toml:"base_url"`
+	// SessionGap — пауза, после которой следующее сообщение открывает новую сессию.
+	// Слишком маленькое значение рвёт контекст deriver'а.
+	SessionGap string `toml:"session_gap"`
+	// ContextChars — сколько символов памяти об участнике подмешивать в промпт.
+	ContextChars int `toml:"context_chars"`
+	// RecallTimeout — потолок для Honcho Chat в инструменте memory_recall.
+	RecallTimeout string `toml:"recall_timeout"`
+	// Dir — каталог spool и состояния очереди.
+	Dir   string       `toml:"dir"`
+	Chats []HonchoChat `toml:"chats"`
+}
+
+// HonchoChat — один Telegram-чат и его workspace.
+type HonchoChat struct {
+	ChatID    int64  `toml:"chat_id"`
+	Workspace string `toml:"workspace"`
+	// APIKeyEnv — имя переменной окружения с workspace-scoped JWT.
+	APIKeyEnv string `toml:"api_key_env"`
+	BotPeer   string `toml:"bot_peer"`
+}
+
 func defaults() Config {
 	return Config{
 		Telegram: Telegram{},
@@ -150,6 +177,12 @@ func defaults() Config {
 			SessionDir: "./data/pi",
 			Timeout:    "20m",
 		},
+		Honcho: Honcho{
+			SessionGap:    "6h",
+			ContextChars:  1200,
+			RecallTimeout: "30s",
+			Dir:           "./data/honcho",
+		},
 	}
 }
 
@@ -194,6 +227,28 @@ func (c *Config) validate() error {
 	}
 	if c.LLM.MaxRounds <= 0 {
 		c.LLM.MaxRounds = 2
+	}
+	if c.Honcho.Enabled {
+		if strings.TrimSpace(c.Honcho.BaseURL) == "" {
+			return errors.New("honcho: нужен base_url")
+		}
+		if len(c.Honcho.Chats) == 0 {
+			return errors.New("honcho: нужен хотя бы один [[honcho.chats]]")
+		}
+		for i, chat := range c.Honcho.Chats {
+			if chat.ChatID == 0 {
+				return fmt.Errorf("honcho: chats[%d]: пустой chat_id", i)
+			}
+			if strings.TrimSpace(chat.Workspace) == "" {
+				return fmt.Errorf("honcho: chats[%d]: пустой workspace", i)
+			}
+			if strings.TrimSpace(chat.APIKeyEnv) == "" {
+				return fmt.Errorf("honcho: chats[%d]: пустой api_key_env", i)
+			}
+			if c.Honcho.Chats[i].BotPeer == "" {
+				c.Honcho.Chats[i].BotPeer = "bot"
+			}
+		}
 	}
 	return nil
 }

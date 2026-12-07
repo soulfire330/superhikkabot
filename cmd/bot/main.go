@@ -18,6 +18,7 @@ import (
 	"github.com/soulfire330/superhikkabot/internal/digest"
 	"github.com/soulfire330/superhikkabot/internal/firecrawl"
 	"github.com/soulfire330/superhikkabot/internal/harness"
+	"github.com/soulfire330/superhikkabot/internal/honcho"
 	"github.com/soulfire330/superhikkabot/internal/llm"
 	"github.com/soulfire330/superhikkabot/internal/media"
 	"github.com/soulfire330/superhikkabot/internal/photo"
@@ -101,6 +102,40 @@ func main() {
 	history.Start()
 	defer history.Close()
 
+	// Память группы: отдельный workspace Honcho на чат, запись в фоне.
+	var memory *honcho.Memory
+	if cfg.Honcho.Enabled {
+		chats := make([]honcho.ChatOptions, 0, len(cfg.Honcho.Chats))
+		for _, chat := range cfg.Honcho.Chats {
+			key := os.Getenv(chat.APIKeyEnv)
+			if key == "" {
+				logger.Fatalf("honcho: переменная %s не задана", chat.APIKeyEnv)
+			}
+			chats = append(chats, honcho.ChatOptions{
+				ChatID:    chat.ChatID,
+				Workspace: chat.Workspace,
+				APIKey:    key,
+				BotPeer:   chat.BotPeer,
+			})
+		}
+
+		var err error
+		memory, err = honcho.New(honcho.Options{
+			BaseURL:       cfg.Honcho.BaseURL,
+			SessionGap:    config.Duration(cfg.Honcho.SessionGap, 6*time.Hour),
+			ContextChars:  cfg.Honcho.ContextChars,
+			RecallTimeout: config.Duration(cfg.Honcho.RecallTimeout, 30*time.Second),
+			Dir:           cfg.Honcho.Dir,
+			Logger:        logger,
+		}, chats)
+		if err != nil {
+			logger.Fatalf("honcho: %v", err)
+		}
+		memory.Start()
+		defer memory.Close()
+		logger.Printf("память honcho: %d чат(ов), %s", len(chats), cfg.Honcho.BaseURL)
+	}
+
 	tgClient.SetHooks(
 		func(chatID int64, ids []int, text string, replyTo int) {
 			first := 0
@@ -113,9 +148,15 @@ func main() {
 				}
 				history.Record(chatID, id, first, "", true)
 			}
+			if memory != nil && len(ids) > 0 {
+				memory.BotMessage(chatID, ids[0], text, replyTo)
+			}
 		},
 		func(chatID int64, messageID int, text string) {
 			history.UpdateText(chatID, messageID, text)
+			if memory != nil {
+				memory.BotEdit(chatID, messageID, text)
+			}
 		},
 	)
 
@@ -131,7 +172,12 @@ func main() {
 		cfg.Digest.Language,
 	).WithHTTPClient(digestHTTP(30 * time.Second))
 
-	llmClient := llm.New(cfg.LLM.URL, cfg.LLM.APIKey, cfg.LLM.Model, crawl.Tool(), digestClient.Tool()).
+	tools := []llm.Tool{crawl.Tool(), digestClient.Tool()}
+	if memory != nil {
+		tools = append(tools, memory.Tools()...)
+	}
+
+	llmClient := llm.New(cfg.LLM.URL, cfg.LLM.APIKey, cfg.LLM.Model, tools...).
 		WithHTTPClient(contentHTTP(2 * time.Minute)).
 		WithLogger(logger).
 		WithMaxRounds(cfg.LLM.MaxRounds).
@@ -225,6 +271,7 @@ func main() {
 		Photo:   photoService,
 		Dialog:  history,
 		Harness: runner,
+		Memory:  memory,
 		Logger:  logger,
 	})
 

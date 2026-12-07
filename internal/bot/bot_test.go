@@ -160,7 +160,7 @@ func TestAnswerPromptQuotesReply(t *testing.T) {
 		},
 	}
 
-	got := router.answerPrompt(msg, "о чём это?")
+	got := router.answerPrompt(context.Background(), msg, "о чём это?")
 	want := "Сообщение, на которое ответили:\nПользователь Иван: текст человека\n\n" +
 		"Контекст разговора:\nраньше в чате\n\n" +
 		"Вопрос: о чём это?"
@@ -181,7 +181,7 @@ func TestAnswerPromptQuotesReplyOutsideHistory(t *testing.T) {
 		},
 	}
 
-	got := router.answerPrompt(msg, "разбери")
+	got := router.answerPrompt(context.Background(), msg, "разбери")
 	want := "Сообщение, на которое ответили:\nПользователь guest: старое сообщение до рестарта\n\n" +
 		"Вопрос: разбери"
 	if got != want {
@@ -193,7 +193,7 @@ func TestAnswerPromptWithoutReply(t *testing.T) {
 	router := New(Deps{Dialog: dialog.NewStore()})
 	msg := &models.Message{ID: 12, Chat: models.Chat{ID: -100}}
 
-	if got, want := router.answerPrompt(msg, "вопрос"), "Вопрос: вопрос"; got != want {
+	if got, want := router.answerPrompt(context.Background(), msg, "вопрос"), "Вопрос: вопрос"; got != want {
 		t.Errorf("answerPrompt = %q, хотим %q", got, want)
 	}
 }

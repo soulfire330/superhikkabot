@@ -67,6 +67,79 @@ digest = "http://127.0.0.1:3128"
 	}
 }
 
+func TestLoadHonchoChats(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+
+	content := `
+[telegram]
+allowed_chats = [-100]
+admin_users = [7]
+
+[llm]
+url = "https://llm.example/v1/chat/completions"
+model = "test-model"
+
+[honcho]
+enabled = false
+base_url = "http://10.20.20.74:8000"
+session_gap = "6h"
+
+[[honcho.chats]]
+chat_id = -1001242433481
+workspace = "shb_main"
+api_key_env = "HONCHO_KEY_SHB_MAIN"
+bot_peer = "bot"
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("TELEGRAM_BOT_TOKEN", "token")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Honcho.Enabled {
+		t.Error("honcho должен быть выключен")
+	}
+	if len(cfg.Honcho.Chats) != 1 {
+		t.Fatalf("чатов = %d, ожидался 1", len(cfg.Honcho.Chats))
+	}
+	chat := cfg.Honcho.Chats[0]
+	if chat.ChatID != -1001242433481 || chat.Workspace != "shb_main" || chat.APIKeyEnv != "HONCHO_KEY_SHB_MAIN" {
+		t.Errorf("чат разобран неверно: %+v", chat)
+	}
+	if got := Duration(cfg.Honcho.SessionGap, time.Hour); got != 6*time.Hour {
+		t.Errorf("session_gap = %v", got)
+	}
+	if cfg.Honcho.ContextChars != 1200 || cfg.Honcho.RecallTimeout != "30s" {
+		t.Errorf("дефолты honcho: %+v", cfg.Honcho)
+	}
+}
+
+func TestHonchoEnabledRequiresChat(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	content := `
+[llm]
+url = "https://llm.example/v1/chat/completions"
+model = "test-model"
+
+[honcho]
+enabled = true
+base_url = "http://10.20.20.74:8000"
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TELEGRAM_BOT_TOKEN", "token")
+
+	if _, err := Load(path); err == nil {
+		t.Fatal("enabled honcho без чатов должен падать")
+	}
+}
+
 func TestAllowsNothingWithoutList(t *testing.T) {
 	cfg := &Config{}
 

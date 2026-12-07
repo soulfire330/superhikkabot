@@ -70,6 +70,29 @@ collage_max = 30
 # digest = "http://127.0.0.1:3128"
 # telegram = "http://127.0.0.1:3128"
 
+[honcho]
+# Долговременная память группы на self-hosted Honcho. Ключ — workspace-scoped
+# JWT в переменной окружения; имя переменной задаёт api_key_env у чата.
+# Включать только после того, как участники группы предупреждены.
+enabled = false
+base_url = "http://10.20.20.74:8000"
+# Пауза, после которой следующее сообщение открывает новую сессию. Слишком
+# маленькое значение (например, 20m) рвёт контекст deriver'а: «да» и цитаты
+# перестают быть связаны с вопросом.
+session_gap = "6h"
+# Сколько символов памяти об участнике подмешивать в обычный ответ.
+context_chars = 1200
+# Потолок Honcho Chat для инструмента memory_recall.
+recall_timeout = "30s"
+# Каталог spool и состояния очереди; переживает перезапуск бота.
+dir = "./data/honcho"
+
+# [[honcho.chats]]
+# chat_id = -1001242433481
+# workspace = "shb_main"
+# api_key_env = "HONCHO_KEY_SHB_MAIN"
+# bot_peer = "bot"
+
 [harness]
 enabled = true
 binary = "pi"
