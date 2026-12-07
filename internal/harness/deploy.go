@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
@@ -50,9 +51,13 @@ func (r *Runner) Deploy(ctx context.Context, note string) (string, error) {
 	}
 
 	// Публикуем только то, что собралось. Ошибка push не должна мешать
-	// локальному деплою: бот важнее GitHub.
-	if err := r.command(ctx, "git", "push", "origin", "HEAD"); err != nil {
-		r.logger.Printf("harness: git push не удался, деплой продолжаю: %v", err)
+	// локальному деплою: бот важнее GitHub. Отдельный таймаут, чтобы
+	// недоступный GitHub не держал деплой до общего дедлайна.
+	pushCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	pushErr := r.command(pushCtx, "git", "push", "origin", "HEAD")
+	cancel()
+	if pushErr != nil {
+		r.logger.Printf("harness: git push не удался, деплой продолжаю: %v", pushErr)
 	}
 
 	previous := filepath.Join(filepath.Dir(exe), prevBinary)
