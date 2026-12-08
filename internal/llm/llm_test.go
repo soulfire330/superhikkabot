@@ -193,6 +193,25 @@ func TestMemoryPromptKeepsAttribution(t *testing.T) {
 	}
 }
 
+func TestEverySystemPromptForbidsMarkdown(t *testing.T) {
+	for _, item := range []struct {
+		name   string
+		prompt string
+	}{
+		{"open", memorySystemPrompt},
+		{"бро", hikkaSystemPrompt},
+	} {
+		for _, phrase := range []string{"parse_mode=HTML", "Markdown запрещён", "<b>", "&lt;"} {
+			if !strings.Contains(item.prompt, phrase) {
+				t.Errorf("промт %s: нет правила разметки «%s»", item.name, phrase)
+			}
+		}
+		if n := strings.Count(item.prompt, "## Разметка"); n != 1 {
+			t.Errorf("промт %s: блок разметки встретился %d раз, хотим 1", item.name, n)
+		}
+	}
+}
+
 func TestCompleteRejectsPrintedCallInPlainFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

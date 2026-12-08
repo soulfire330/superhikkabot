@@ -598,7 +598,7 @@ func (b *Bot) digest(ctx context.Context, msg *models.Message, argument string) 
 		return
 	}
 
-	b.send(ctx, msg, summary)
+	b.send(ctx, msg, tg.LLMText(summary))
 }
 
 func (b *Bot) digestLink(ctx context.Context, msg *models.Message, source string) {
@@ -611,7 +611,7 @@ func (b *Bot) digestLink(ctx context.Context, msg *models.Message, source string
 		return
 	}
 
-	b.send(ctx, msg, fmt.Sprintf("<b>%s</b>\n\n%s", tg.Escape(result.Title), result.Summary))
+	b.send(ctx, msg, fmt.Sprintf("<b>%s</b>\n\n%s", tg.Escape(result.Title), tg.LLMText(result.Summary)))
 }
 
 // digestPDF скачивает PDF из Telegram, достаёт текстовый слой и пересказывает.
@@ -642,7 +642,7 @@ func (b *Bot) digestPDF(ctx context.Context, msg *models.Message, doc *models.Do
 		return
 	}
 
-	b.send(ctx, msg, fmt.Sprintf("<b>%s</b>\n\n%s", tg.Escape(result.Title), result.Summary))
+	b.send(ctx, msg, fmt.Sprintf("<b>%s</b>\n\n%s", tg.Escape(result.Title), tg.LLMText(result.Summary)))
 }
 
 // pdfDocument возвращает PDF-документ сообщения, если он есть.
@@ -736,7 +736,7 @@ func (b *Bot) answer(ctx context.Context, msg *models.Message, question string) 
 		b.send(ctx, msg, "⚠️ "+tg.Escape(err.Error()))
 		return
 	}
-	b.send(ctx, msg, answer)
+	b.send(ctx, msg, tg.LLMText(answer))
 }
 
 // answerPrompt собирает промпт: сообщение-реплай отдельным блоком (его может
@@ -872,7 +872,7 @@ func (b *Bot) videoAnswer(ctx context.Context, msg, reply *models.Message, quest
 	if err != nil {
 		return "⚠️ " + err.Error(), true
 	}
-	return answer, true
+	return tg.LLMText(answer), true
 }
 
 func (b *Bot) photoAnswer(ctx context.Context, msg, reply *models.Message, question string) (string, bool) {
@@ -894,7 +894,7 @@ func (b *Bot) photoAnswer(ctx context.Context, msg, reply *models.Message, quest
 	if err != nil {
 		return "⚠️ " + err.Error(), true
 	}
-	return answer, true
+	return tg.LLMText(answer), true
 }
 
 func (b *Bot) send(ctx context.Context, msg *models.Message, text string) {

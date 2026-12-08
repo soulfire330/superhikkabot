@@ -83,3 +83,44 @@ func TestMarkdown(t *testing.T) {
 		})
 	}
 }
+
+func TestLLMText(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "markdown модели становится HTML",
+			in:   "Итог: **жирный** и `код`",
+			want: "Итог: <b>жирный</b> и <code>код</code>",
+		},
+		{
+			name: "готовый HTML не ломается",
+			in:   `Это <b>жирный</b> и <a href="https://example.com/?a=1&b=2">ссылка</a>`,
+			want: `Это <b>жирный</b> и <a href="https://example.com/?a=1&b=2">ссылка</a>`,
+		},
+		{
+			name: "HTML вместе с markdown",
+			in:   "<b>Итог</b>: **жирный**, `код` и <code>уже код</code>",
+			want: "<b>Итог</b>: <b>жирный</b>, <code>код</code> и <code>уже код</code>",
+		},
+		{
+			name: "уголки экранируются",
+			in:   "2 < 3 и 4 > 1",
+			want: "2 &lt; 3 и 4 &gt; 1",
+		},
+		{
+			name: "готовые entities не экранируются дважды",
+			in:   "Итог: &lt;тег&gt; и **жирный**",
+			want: "Итог: &lt;тег&gt; и <b>жирный</b>",
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if got := LLMText(test.in); got != test.want {
+				t.Errorf("LLMText(%q)\n got: %q\nwant: %q", test.in, got, test.want)
+			}
+		})
+	}
+}

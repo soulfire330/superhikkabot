@@ -29,13 +29,25 @@ var (
 	// Два и более бектика подряд склеивают соседние code-спаны: модель может
 	// напечатать так псевдовызов инструмента, и Telegram покажет его слитно.
 	mdAdjacentTicks = regexp.MustCompile("`{2,}")
+	// Ответ модели может содержать и готовый Telegram HTML: такие теги
+	// сохраняем как есть, чтобы повторная конвертация их не экранировала.
+	mdHTMLTag = regexp.MustCompile(`</?(?:b|i|u|s|a|code|pre|blockquote|span)(?:\s[^<>]*)?/?>`)
+	// И модели, и конвертер экранируют & как &amp;: готовые entities тоже
+	// сохраняем, иначе в чате появится &amp;lt; вместо <.
+	mdHTMLEntity = regexp.MustCompile(`&(?:#[0-9]+|#[xX][0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp);`)
 )
 
 // Markdown переводит markdown-ответ агента в разметку, которую понимает Telegram.
 func Markdown(text string) string {
+	return convert(text, false)
+}
+
+// convert сохраняет готовый HTML только для ответов модели: агент пишет markdown,
+// а модель — HTML по инструкции, но иногда смешивает оба.
+func convert(text string, keepHTML bool) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 
-	f := &formatter{}
+	f := &formatter{keepHTML: keepHTML}
 	lines := strings.Split(text, "\n")
 	out := make([]string, 0, len(lines))
 
@@ -107,9 +119,18 @@ func Markdown(text string) string {
 	return strings.Join(out, "\n")
 }
 
+// LLMText приводит ответ модели к Telegram HTML. Инструкция про HTML есть в
+// системном промте, но модели всё равно иногда пишут markdown — тогда звёздочки,
+// бэктики и неэкранированные < уходят в чат как обычный текст. Готовые теги
+// Telegram конвертер сохраняет.
+func LLMText(text string) string {
+	return convert(text, true)
+}
+
 // formatter прячет готовые HTML-куски, чтобы инлайн-разметка их не трогала.
 type formatter struct {
-	tokens []string
+	tokens   []string
+	keepHTML bool
 }
 
 func (f *formatter) hold(html string) string {
@@ -145,6 +166,10 @@ func (f *formatter) inline(text string) string {
 		url := m[1 : len(m)-1]
 		return f.hold(`<a href="` + escapeAttr(url) + `">` + Escape(url) + `</a>`)
 	})
+	if f.keepHTML {
+		text = mdHTMLTag.ReplaceAllStringFunc(text, f.hold)
+		text = mdHTMLEntity.ReplaceAllStringFunc(text, f.hold)
+	}
 
 	text = Escape(text)
 	text = mdBoldStar.ReplaceAllString(text, "<b>$1</b>")
