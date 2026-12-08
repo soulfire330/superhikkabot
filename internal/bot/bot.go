@@ -932,24 +932,35 @@ func stripMention(text, username string) (string, bool) {
 	return strings.TrimSpace(text[:index] + text[index+len(mention):]), true
 }
 
-// splitCommand отделяет первую команду от аргумента.
+// commandPunctuation — знаки, которые в живой речи ставят сразу после команды
+// ("бро, расшифруй", "open! что это"): они не часть команды, а текст вопроса.
+const commandPunctuation = ",.;:!?…"
+
+// splitCommand отделяет первую команду от аргумента. Знак после команды не
+// мешает распознаванию, в том числе когда после него нет пробела.
 func splitCommand(text string) (string, string) {
+	text = strings.TrimSpace(text)
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
 		return "", ""
 	}
 
-	command := strings.TrimPrefix(fields[0], "/")
+	first := fields[0]
+	end := strings.IndexAny(first, commandPunctuation)
+	if end < 0 {
+		end = len(first)
+	}
+
+	command := strings.TrimPrefix(first[:end], "/")
 	if index := strings.IndexByte(command, '@'); index > 0 {
 		command = command[:index]
 	}
 	command = strings.ToLower(command)
 
-	if len(fields) == 1 {
-		return command, ""
-	}
-
-	rest := strings.Join(fields[1:], " ")
+	// Всё, что осталось в первом слове после знака, уходит в аргумент —
+	// иначе "бро,расшифруй" потеряло бы само слово вопроса.
+	rest := strings.TrimSpace(first[end:] + " " + strings.TrimSpace(text[len(first):]))
+	rest = strings.TrimSpace(strings.TrimLeft(rest, commandPunctuation))
 	return command, rest
 }
 
