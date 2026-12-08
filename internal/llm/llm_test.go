@@ -173,6 +173,26 @@ func TestSystemPromptOnlyStyledForBro(t *testing.T) {
 	}
 }
 
+func TestMemoryPromptKeepsAttribution(t *testing.T) {
+	for _, item := range []struct {
+		name   string
+		prompt string
+	}{
+		{"open", memorySystemPrompt},
+		{"бро", hikkaSystemPrompt},
+	} {
+		for _, phrase := range []string{
+			"не сведения о тебе",
+			"под чьим именем он указан",
+			"не подменяй свой ответ обстоятельствами собеседника",
+		} {
+			if !strings.Contains(item.prompt, phrase) {
+				t.Errorf("промт %s: нет правила «%s»", item.name, phrase)
+			}
+		}
+	}
+}
+
 func TestCompleteRejectsPrintedCallInPlainFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
