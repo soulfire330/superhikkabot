@@ -120,6 +120,11 @@ func (b *Bot) Handle(ctx context.Context, msg *models.Message) {
 			b.send(ctx, msg, "Ask a question: <code>open what's new in Go 1.27</code>")
 			return
 		}
+		// Стилизация hikka включается только по прямому обращению «бро».
+		// open/ask получают системный промт только с правилами работы с памятью.
+		if command == "бро" {
+			ctx = llm.WithHikkaStyle(ctx)
+		}
 		// Без аргумента, но с реплаем — отвечаем на сообщение, на которое ответили.
 		b.answer(ctx, msg, argument)
 		return
@@ -385,7 +390,8 @@ func (b *Bot) start(ctx context.Context, msg *models.Message) {
 }
 
 const welcome = `Hi. I can:
-• <code>open &lt;question&gt;</code> (also <code>ask</code>, <code>бро</code>) — answer, searching the web when needed
+• <code>open &lt;question&gt;</code> (or <code>ask</code>) — neutral answer, searching the web when needed
+• <code>бро &lt;question&gt;</code> — same, but in hikka style
 • <code>tldr &lt;link&gt;</code> — summarize a page, video, repository or PDF
 • <code>tldr</code> as a reply to a message, PDF or <code>tldr &lt;text&gt;</code> — key points summary
 • reply to a message — continue the conversation with context

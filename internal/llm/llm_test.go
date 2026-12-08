@@ -124,6 +124,55 @@ func TestCompleteRetriesWithoutToolsWhenCallPrintedAsText(t *testing.T) {
 	}
 }
 
+func TestSystemPromptOnlyStyledForBro(t *testing.T) {
+	var gotSystem string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request: %v", err)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		gotSystem = ""
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				gotSystem = m.Content
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, chatCompletionJSON("нормальный ответ"))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "key", "model")
+
+	if _, err := c.Complete(context.Background(), "вопрос"); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if gotSystem != memorySystemPrompt {
+		t.Fatalf("обычный промт = %q, хотим только блок памяти %q", gotSystem, memorySystemPrompt)
+	}
+
+	if _, err := c.Complete(WithHikkaStyle(context.Background()), "вопрос"); err != nil {
+		t.Fatalf("Complete с стилизацией: %v", err)
+	}
+	if gotSystem != hikkaSystemPrompt {
+		t.Fatalf("промт «бро» = %q, хотим %q", gotSystem, hikkaSystemPrompt)
+	}
+	if !strings.Contains(gotSystem, "увы") || strings.Contains(gotSystem, "убы") {
+		t.Fatalf("в промте «бро» должно быть «увы», а не «убы»: %q", gotSystem)
+	}
+}
+
 func TestCompleteRejectsPrintedCallInPlainFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
