@@ -116,6 +116,9 @@ type Honcho struct {
 	SessionGap string `toml:"session_gap"`
 	// ContextChars — сколько символов памяти об участнике подмешивать в промпт.
 	ContextChars int `toml:"context_chars"`
+	// MinWords — минимум слов в сообщении, чтобы писать его в долговременную
+	// память. 0 выключает порог. Пересланное и посты каналов не пишутся всегда.
+	MinWords int `toml:"min_words"`
 	// RecallTimeout — потолок для Honcho Chat в инструменте memory_recall.
 	RecallTimeout string `toml:"recall_timeout"`
 	// Dir — каталог spool и состояния очереди.
@@ -180,6 +183,7 @@ func defaults() Config {
 		Honcho: Honcho{
 			SessionGap:    "6h",
 			ContextChars:  1200,
+			MinWords:      3,
 			RecallTimeout: "30s",
 			Dir:           "./data/honcho",
 		},

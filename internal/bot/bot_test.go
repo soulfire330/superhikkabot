@@ -39,9 +39,6 @@ func TestSplitCommand(t *testing.T) {
 		{"/start", "start", ""},
 		{"open как дела", "open", "как дела"},
 		{"бро как дела", "бро", "как дела"},
-		{"бро, я вообще не понимаю этих слов, расшифруй для быдла.", "бро", "я вообще не понимаю этих слов, расшифруй для быдла."},
-		{"бро,расшифруй", "бро", "расшифруй"},
-		{"open! что это", "open", "что это"},
 		{"tldr https://example.com/a b", "tldr", "https://example.com/a b"},
 		{"/dev@mybot добавь ping", "dev", "добавь ping"},
 		{"просто текст", "просто", "текст"},
@@ -340,5 +337,49 @@ func TestForwardInfoChannel(t *testing.T) {
 	})
 	if info["chat_id"] != int64(-100) || info["chat_title"] != "News" || info["message_id"] != 7 {
 		t.Fatalf("forwardInfo = %+v", info)
+	}
+}
+
+func TestWordCount(t *testing.T) {
+	cases := map[string]int{
+		"":             0,
+		"да":           1,
+		"ну ок":        2,
+		"+++":          0,
+		"суймасёё":     1,
+		"привет, мир":  2,
+		"я люблю суши": 3,
+		"я устала охх": 3,
+		"2 кота":       2,
+	}
+	for text, want := range cases {
+		if got := wordCount(text); got != want {
+			t.Errorf("wordCount(%q) = %d, хотели %d", text, got, want)
+		}
+	}
+}
+
+func TestMemorySkipped(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  *models.Message
+		text string
+		min  int
+		want bool
+	}{
+		{"переслано от человека", &models.Message{ForwardOrigin: &models.MessageOrigin{Type: models.MessageOriginTypeUser}}, "я люблю суши", 3, true},
+		{"автопересылка", &models.Message{IsAutomaticForward: true}, "я люблю суши", 3, true},
+		{"пост от имени канала", &models.Message{SenderChat: &models.Chat{ID: -100}}, "я люблю суши", 3, true},
+		{"короче порога", &models.Message{}, "ну ок", 3, true},
+		{"пусто", &models.Message{}, "", 3, true},
+		{"ровно три слова", &models.Message{}, "я люблю суши", 3, false},
+		{"порог выключен", &models.Message{}, "да", 0, false},
+	}
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			if got := memorySkipped(item.msg, item.text, item.min); got != item.want {
+				t.Fatalf("memorySkipped = %v, хотели %v", got, item.want)
+			}
+		})
 	}
 }

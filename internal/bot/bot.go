@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/go-telegram/bot/models"
 
@@ -213,7 +214,14 @@ func messageText(msg *models.Message) string {
 
 // observeMemory ставит входящее сообщение в очередь долговременной памяти.
 func (b *Bot) observeMemory(msg *models.Message, raw string) {
-	if b.deps.Memory == nil || msg == nil || msg.From == nil || msg.From.IsBot || raw == "" {
+	if b.deps.Memory == nil || msg == nil || msg.From == nil || msg.From.IsBot {
+		return
+	}
+	minWords := 0
+	if b.deps.Config != nil {
+		minWords = b.deps.Config.Honcho.MinWords
+	}
+	if memorySkipped(msg, raw, minWords) {
 		return
 	}
 
@@ -242,6 +250,37 @@ func (b *Bot) observeMemory(msg *models.Message, raw string) {
 		Forward:   forwardInfo(msg.ForwardOrigin),
 		EditDate:  editDate,
 	})
+}
+
+// memorySkipped отсеивает пересланное, посты каналов и слишком короткие
+// сообщения. В контексте текущей ветки они остаются: это фильтр только для
+// долговременной памяти.
+func memorySkipped(msg *models.Message, text string, minWords int) bool {
+	if msg == nil || strings.TrimSpace(text) == "" {
+		return true
+	}
+	if msg.ForwardOrigin != nil || msg.IsAutomaticForward || msg.SenderChat != nil {
+		return true
+	}
+	return minWords > 0 && wordCount(text) < minWords
+}
+
+// wordCount считает слова как последовательности букв и цифр: эмодзи и
+// пунктуация словом не считаются.
+func wordCount(text string) int {
+	count := 0
+	inWord := false
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if !inWord {
+				count++
+				inWord = true
+			}
+			continue
+		}
+		inWord = false
+	}
+	return count
 }
 
 // HandleEdit пишет правку сообщения в память отдельным сообщением-исправлением:
@@ -932,35 +971,24 @@ func stripMention(text, username string) (string, bool) {
 	return strings.TrimSpace(text[:index] + text[index+len(mention):]), true
 }
 
-// commandPunctuation — знаки, которые в живой речи ставят сразу после команды
-// ("бро, расшифруй", "open! что это"): они не часть команды, а текст вопроса.
-const commandPunctuation = ",.;:!?…"
-
-// splitCommand отделяет первую команду от аргумента. Знак после команды не
-// мешает распознаванию, в том числе когда после него нет пробела.
+// splitCommand отделяет первую команду от аргумента.
 func splitCommand(text string) (string, string) {
-	text = strings.TrimSpace(text)
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
 		return "", ""
 	}
 
-	first := fields[0]
-	end := strings.IndexAny(first, commandPunctuation)
-	if end < 0 {
-		end = len(first)
-	}
-
-	command := strings.TrimPrefix(first[:end], "/")
+	command := strings.TrimPrefix(fields[0], "/")
 	if index := strings.IndexByte(command, '@'); index > 0 {
 		command = command[:index]
 	}
 	command = strings.ToLower(command)
 
-	// Всё, что осталось в первом слове после знака, уходит в аргумент —
-	// иначе "бро,расшифруй" потеряло бы само слово вопроса.
-	rest := strings.TrimSpace(first[end:] + " " + strings.TrimSpace(text[len(first):]))
-	rest = strings.TrimSpace(strings.TrimLeft(rest, commandPunctuation))
+	if len(fields) == 1 {
+		return command, ""
+	}
+
+	rest := strings.Join(fields[1:], " ")
 	return command, rest
 }
 

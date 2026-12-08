@@ -116,6 +116,9 @@ bot_peer = "bot"
 	if cfg.Honcho.ContextChars != 1200 || cfg.Honcho.RecallTimeout != "30s" {
 		t.Errorf("дефолты honcho: %+v", cfg.Honcho)
 	}
+	if cfg.Honcho.MinWords != 3 {
+		t.Errorf("min_words = %d, ожидали 3", cfg.Honcho.MinWords)
+	}
 }
 
 func TestHonchoEnabledRequiresChat(t *testing.T) {
