@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func testTools() []Tool {
@@ -222,5 +223,144 @@ func TestCompleteRejectsPrintedCallInPlainFallback(t *testing.T) {
 	c := New(srv.URL, "key", "model", testTools()...)
 	if _, err := c.Complete(context.Background(), "вопрос"); err == nil {
 		t.Fatal("псевдовызов в ответе без инструментов должен быть ошибкой")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func jsonHTTPResponse(content string) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(content)),
+	}
+}
+
+// Таймаут отдельной попытки не должен убивать весь запрос: следующая попытка
+// получает свежий requestTimeout.
+func TestPostRetriesDeadlineExceeded(t *testing.T) {
+	var calls atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			return nil, fmt.Errorf("Post %q: %w", r.URL, context.DeadlineExceeded)
+		}
+		return jsonHTTPResponse(chatCompletionJSON("готово")), nil
+	})}
+
+	c := New("http://llm.test/v1/chat/completions", "key", "model").WithHTTPClient(client)
+	answer, err := c.Raw(context.Background(), "system", "user", false)
+	if err != nil {
+		t.Fatalf("Raw: %v", err)
+	}
+	if answer != "готово" {
+		t.Fatalf("ответ: %q", answer)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("запросов: %d, хотим 2", got)
+	}
+}
+
+func TestPostRetriesServerErrorThenSucceeds(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, "overloaded")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, chatCompletionJSON("готово"))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "key", "model")
+	answer, err := c.Raw(context.Background(), "system", "user", false)
+	if err != nil {
+		t.Fatalf("Raw: %v", err)
+	}
+	if answer != "готово" {
+		t.Fatalf("ответ: %q", answer)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("запросов: %d, хотим 3", got)
+	}
+}
+
+func TestPostStopsAfterMaxAttempts(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, "bad gateway")
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "key", "model")
+	if _, err := c.Raw(context.Background(), "system", "user", false); err == nil {
+		t.Fatal("ошибка после всех попыток ожидалась")
+	}
+	if got := calls.Load(); got != maxRequestAttempts {
+		t.Fatalf("запросов: %d, хотим %d", got, maxRequestAttempts)
+	}
+}
+
+func TestPostDoesNotRetryClientError(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, "bad prompt")
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "key", "model")
+	_, err := c.Raw(context.Background(), "system", "user", false)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Fatalf("ошибка: %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("запросов: %d, хотим 1", got)
+	}
+}
+
+func TestPostDoesNotRetryAfterParentCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		cancel()
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, "overloaded")
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "key", "model")
+	if _, err := c.Raw(ctx, "system", "user", false); err == nil {
+		t.Fatal("ошибка ожидалась")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("запросов после отмены контекста: %d, хотим 1", got)
+	}
+}
+
+func TestRetryDelayUsesRetryAfter(t *testing.T) {
+	if got := parseRetryAfter("2"); got != 2*time.Second {
+		t.Fatalf("Retry-After: %s", got)
+	}
+	if got := parseRetryAfter("мусор"); got != 0 {
+		t.Fatalf("некорректный Retry-After: %s", got)
+	}
+	if got := retryDelay(0, 0); got != retryBaseDelay {
+		t.Fatalf("первая пауза: %s", got)
+	}
+	if got := retryDelay(1, 3*time.Second); got != 3*time.Second {
+		t.Fatalf("пауза по Retry-After: %s", got)
+	}
+	if got := retryDelay(20, 0); got != maxRetryDelay {
+		t.Fatalf("пауза должна быть ограничена: %s", got)
 	}
 }

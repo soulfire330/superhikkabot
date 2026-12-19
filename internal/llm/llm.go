@@ -14,14 +14,20 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 )
 
 const (
-	requestTimeout       = 45 * time.Second
-	attemptTimeout       = 60 * time.Second
+	requestTimeout     = 45 * time.Second
+	maxRequestAttempts = 3
+	retryBaseDelay     = 500 * time.Millisecond
+	maxRetryDelay      = 30 * time.Second
+	// attemptTimeout покрывает все раунды инструментов, включая ретраи
+	// одного запроса: три попытки по requestTimeout плюс запас на паузы.
+	attemptTimeout       = maxRequestAttempts*requestTimeout + 15*time.Second
 	visionTimeout        = 120 * time.Second
 	maxResponseBodyBytes = 10 << 20
 	maxVisionImages      = 8
@@ -505,18 +511,59 @@ func (c *Client) call(ctx context.Context, messages []message, tools []toolSpec)
 	return c.post(ctx, body)
 }
 
+// statusError — ответ провайдера с неуспешным HTTP-кодом.
+type statusError struct {
+	code       int
+	body       string
+	retryAfter time.Duration
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("LLM returned HTTP %d: %s", e.code, e.body)
+}
+
+// permanentError помечает ошибки, которые не исправит повтор запроса.
+type permanentError struct{ err error }
+
+func (e *permanentError) Error() string { return e.err.Error() }
+func (e *permanentError) Unwrap() error { return e.err }
+
+// post повторяет временные ошибки: таймауты, обрывы соединения, 408/429 и 5xx.
+// Каждая попытка получает свежий requestTimeout, но отмена общего ctx
+// останавливает повторы.
 func (c *Client) post(ctx context.Context, body map[string]any) (*chatResponse, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling request: %w", err)
 	}
 
+	var lastErr error
+	for attempt := 1; attempt <= maxRequestAttempts; attempt++ {
+		resp, err := c.postOnce(ctx, data)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || !isRetryable(err) || attempt == maxRequestAttempts {
+			break
+		}
+
+		delay := retryDelay(attempt, retryHint(err))
+		c.logf("llm: запрос не удался (попытка %d/%d): %v; повторяю через %s", attempt, maxRequestAttempts, err, delay)
+		if err := sleepCtx(ctx, delay); err != nil {
+			return nil, fmt.Errorf("LLM request: %w", err)
+		}
+	}
+	return nil, lastErr
+}
+
+func (c *Client) postOnce(ctx context.Context, data []byte) (*chatResponse, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.url, bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		return nil, &permanentError{err: fmt.Errorf("creating request: %w", err)}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
@@ -535,17 +582,90 @@ func (c *Client) post(ctx context.Context, body map[string]any) (*chatResponse, 
 		return nil, fmt.Errorf("reading LLM response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("LLM returned HTTP %d: %s", resp.StatusCode, truncate(string(raw), 500))
+		return nil, &statusError{
+			code:       resp.StatusCode,
+			body:       truncate(string(raw), 500),
+			retryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		}
 	}
 
 	var result chatResponse
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return nil, fmt.Errorf("parsing LLM response: %w", err)
+		return nil, &permanentError{err: fmt.Errorf("parsing LLM response: %w", err)}
 	}
 	if result.Error != nil {
-		return nil, fmt.Errorf("LLM error: %s", result.Error.Message)
+		return nil, &permanentError{err: fmt.Errorf("LLM error: %s", result.Error.Message)}
 	}
 	return &result, nil
+}
+
+func isRetryable(err error) bool {
+	var permanent *permanentError
+	if errors.As(err, &permanent) {
+		return false
+	}
+	var status *statusError
+	if errors.As(err, &status) {
+		return status.code == http.StatusRequestTimeout ||
+			status.code == http.StatusTooManyRequests ||
+			status.code >= http.StatusInternalServerError
+	}
+	// Ошибки транспорта и чтения тела, включая context.DeadlineExceeded
+	// собственного requestTimeout, временные. Отмену родительского ctx
+	// проверяет вызывающий post.
+	return true
+}
+
+func retryHint(err error) time.Duration {
+	var status *statusError
+	if errors.As(err, &status) && status.code == http.StatusTooManyRequests {
+		return status.retryAfter
+	}
+	return 0
+}
+
+func retryDelay(retry int, hint time.Duration) time.Duration {
+	delay := retryBaseDelay << retry
+	if delay > maxRetryDelay {
+		delay = maxRetryDelay
+	}
+	if hint > delay {
+		delay = hint
+	}
+	return delay
+}
+
+func parseRetryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	var delay time.Duration
+	if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
+		delay = time.Duration(seconds) * time.Second
+	} else if when, err := http.ParseTime(value); err == nil {
+		delay = time.Until(when)
+	} else {
+		return 0
+	}
+	if delay < 0 {
+		return 0
+	}
+	if delay > maxRetryDelay {
+		delay = maxRetryDelay
+	}
+	return delay
+}
+
+func sleepCtx(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func truncate(s string, limit int) string {
