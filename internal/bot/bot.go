@@ -783,12 +783,33 @@ func (b *Bot) answerPrompt(ctx context.Context, msg *models.Message, question st
 		}
 	}
 
+	if roster := b.rosterPrompt(ctx, msg); roster != "" {
+		parts = append(parts, "Участники чата (имя, username, ID — для поиска в памяти):\n"+roster)
+	}
+
 	if memory := b.memoryPrompt(ctx, msg, question); memory != "" {
 		parts = append(parts, memory)
 	}
 
 	parts = append(parts, "Вопрос: "+question)
 	return strings.Join(parts, "\n\n")
+}
+
+// rosterPrompt отдаёт компактный список участников чата: модели нужно видеть
+// имена/username/ID, чтобы сопоставлять «хайзе»/«мистер ю» с участниками.
+func (b *Bot) rosterPrompt(ctx context.Context, msg *models.Message) string {
+	if b.deps.Memory == nil || msg == nil {
+		return ""
+	}
+	refs := b.deps.Memory.Roster(ctx, msg.Chat.ID)
+	if len(refs) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		lines = append(lines, "- "+ref.Label)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // memoryPrompt подмешивает долговременную память об авторе сообщения и о том,

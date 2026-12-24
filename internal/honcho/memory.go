@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,8 +63,9 @@ type chatMemory struct {
 	recorder *Recorder
 	botPeer  string
 
-	mu    sync.RWMutex
-	names map[string]peerInfo
+	mu        sync.RWMutex
+	names     map[string]peerInfo
+	namesOnce sync.Once
 }
 
 // New собирает память, но не запускает воркеры — это делает Start.
@@ -154,6 +156,100 @@ func (m *Memory) Resolve(ctx context.Context, chatID int64, raw string) string {
 		return ""
 	}
 	return chat.resolve(ctx, raw)
+}
+
+// Roster возвращает участников чата для компактного списка в промпте: имя,
+// username и Telegram ID. Нужен, чтобы модель сопоставляла имена/прозвища из
+// свободной речи с участниками памяти.
+func (m *Memory) Roster(ctx context.Context, chatID int64) []PeerRef {
+	chat := m.chat(chatID)
+	if chat == nil {
+		return nil
+	}
+	chat.seedNames()
+
+	type entry struct {
+		id   string
+		info peerInfo
+	}
+	chat.mu.RLock()
+	entries := make([]entry, 0, len(chat.names))
+	for id, info := range chat.names {
+		if id == "" || id == chat.botPeer {
+			continue
+		}
+		if strings.TrimSpace(info.name) == "" && strings.TrimSpace(info.username) == "" {
+			continue
+		}
+		entries = append(entries, entry{id: id, info: info})
+	}
+	chat.mu.RUnlock()
+	sort.Slice(entries, func(i, j int) bool {
+		ni, nj := strings.ToLower(entries[i].info.name), strings.ToLower(entries[j].info.name)
+		if ni == nj {
+			return entries[i].id < entries[j].id
+		}
+		return ni < nj
+	})
+	refs := make([]PeerRef, 0, len(entries))
+	for _, e := range entries {
+		refs = append(refs, PeerRef{ID: e.id, Label: rosterLabel(e.id, e.info)})
+	}
+	return refs
+}
+
+func rosterLabel(id string, info peerInfo) string {
+	name := strings.TrimSpace(info.name)
+	username := strings.TrimPrefix(strings.TrimSpace(info.username), "@")
+	if name == "" {
+		name = username
+	}
+	if name == "" {
+		name = id
+	}
+	details := make([]string, 0, 2)
+	if username != "" && !strings.EqualFold(username, name) {
+		details = append(details, "@"+username)
+	}
+	if id != "" {
+		details = append(details, "ID "+id)
+	}
+	if len(details) == 0 {
+		return name
+	}
+	return name + " (" + strings.Join(details, ", ") + ")"
+}
+
+// seedNames один раз наполняет кэш имён из локального spool.jsonl: после
+// рестарта бот должен видеть весь ростер, а не только тех, кто написал снова.
+func (c *chatMemory) seedNames() {
+	c.namesOnce.Do(func() {
+		if c.recorder == nil || c.recorder.spool == "" {
+			return
+		}
+		events := readSpoolEvents(c.recorder.spool)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.names == nil {
+			c.names = make(map[string]peerInfo)
+		}
+		for _, ev := range events {
+			if ev.PeerID == "" || ev.PeerID == c.botPeer {
+				continue
+			}
+			if ev.Name == "" && ev.Username == "" {
+				continue
+			}
+			prev := c.names[ev.PeerID]
+			if ev.Name != "" {
+				prev.name = ev.Name
+			}
+			if ev.Username != "" {
+				prev.username = ev.Username
+			}
+			c.names[ev.PeerID] = prev
+		}
+	})
 }
 
 // Observe ставит в очередь сообщение человека.
