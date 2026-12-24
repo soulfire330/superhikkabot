@@ -145,9 +145,9 @@ func TestDevPromptKeepsReplyText(t *testing.T) {
 
 func TestAnswerPromptQuotesReply(t *testing.T) {
 	store := dialog.NewStore()
-	store.Record(-100, 10, 0, "раньше в чате", false)
-	store.Record(-100, 11, 10, "текст человека", false)
-	store.Record(-100, 12, 11, "open о чём это?", false)
+	store.Record(-100, 10, 0, "раньше в чате", "", false)
+	store.Record(-100, 11, 10, "текст человека", "", false)
+	store.Record(-100, 12, 11, "open о чём это?", "", false)
 
 	router := New(Deps{Dialog: store})
 	msg := &models.Message{
@@ -163,6 +163,7 @@ func TestAnswerPromptQuotesReply(t *testing.T) {
 	got := router.answerPrompt(context.Background(), msg, "о чём это?")
 	want := "Сообщение, на которое ответили:\nПользователь Иван: текст человека\n\n" +
 		"Контекст разговора:\nраньше в чате\n\n" +
+		"Последние сообщения чата (свежий контекст):\nПользователь: раньше в чате\nПользователь: текст человека\nПользователь: open о чём это?\n\n" +
 		"Вопрос: о чём это?"
 	if got != want {
 		t.Errorf("answerPrompt = %q, хотим %q", got, want)
@@ -219,7 +220,7 @@ func TestMessageText(t *testing.T) {
 
 func TestSilentReply(t *testing.T) {
 	store := dialog.NewStore()
-	store.Record(-100, 10, 0, "ответ бота", true)
+	store.Record(-100, 10, 0, "ответ бота", "", true)
 
 	cases := []struct {
 		name string
@@ -291,7 +292,7 @@ func TestHandleEditUpdatesDialog(t *testing.T) {
 		Config: &config.Config{Telegram: config.Telegram{AllowedChats: []int64{-100}}},
 		Dialog: store,
 	})
-	store.Record(-100, 12, 0, "старый текст", false)
+	store.Record(-100, 12, 0, "старый текст", "", false)
 
 	router.HandleEdit(context.Background(), &models.Message{
 		ID:       12,

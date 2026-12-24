@@ -2,6 +2,7 @@
 package dialog
 
 import (
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ type Store struct {
 type node struct {
 	parent int
 	text   string
+	author string
 	bot    bool
 }
 
@@ -91,7 +93,7 @@ func (s *Store) janitor() {
 }
 
 // Record запоминает сообщение и продлевает TTL ветки.
-func (s *Store) Record(chatID int64, id, parent int, text string, fromBot bool) {
+func (s *Store) Record(chatID int64, id, parent int, text, author string, fromBot bool) {
 	if id == 0 {
 		return
 	}
@@ -105,7 +107,66 @@ func (s *Store) Record(chatID int64, id, parent int, text string, fromBot bool) 
 		s.threads[chatID] = t
 	}
 	t.expires = time.Now().Add(s.ttl)
-	t.nodes[id] = &node{parent: parent, text: strings.TrimSpace(text), bot: fromBot}
+	t.nodes[id] = &node{parent: parent, text: strings.TrimSpace(text), author: strings.TrimSpace(author), bot: fromBot}
+}
+
+// Recent возвращает последние сообщения чата независимо от ветки реплаев:
+// свежий контекст для вопросов «что говорил X» и подобных.
+func (s *Store) Recent(chatID int64, limit, maxChars int) string {
+	if limit <= 0 {
+		limit = 20
+	}
+	if maxChars <= 0 {
+		maxChars = 3000
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	t, ok := s.threads[chatID]
+	if !ok {
+		return ""
+	}
+
+	ids := make([]int, 0, len(t.nodes))
+	for id, n := range t.nodes {
+		if strings.TrimSpace(n.text) != "" {
+			ids = append(ids, id)
+		}
+	}
+	sort.Ints(ids)
+	if len(ids) > limit {
+		ids = ids[len(ids)-limit:]
+	}
+
+	lines := make([]string, 0, len(ids))
+	total := 0
+	for i := len(ids) - 1; i >= 0; i-- {
+		n := t.nodes[ids[i]]
+		text := strings.TrimSpace(n.text)
+		runes := []rune(text)
+		if len(runes) > 400 {
+			text = strings.TrimSpace(string(runes[:400])) + "…"
+		}
+		author := strings.TrimSpace(n.author)
+		if author == "" {
+			if n.bot {
+				author = "Ассистент"
+			} else {
+				author = "Пользователь"
+			}
+		}
+		line := author + ": " + text
+		if total+len([]rune(line)) > maxChars && len(lines) > 0 {
+			break
+		}
+		lines = append(lines, line)
+		total += len([]rune(line))
+	}
+	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
+		lines[i], lines[j] = lines[j], lines[i]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // UpdateText заменяет текст уже записанного сообщения.

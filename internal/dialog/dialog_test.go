@@ -5,9 +5,9 @@ import "testing"
 func TestContextFollowsReplyChain(t *testing.T) {
 	store := NewStore()
 
-	store.Record(1, 10, 0, "первое", false)
-	store.Record(1, 11, 10, "второе", false)
-	store.Record(1, 12, 11, "третье", false)
+	store.Record(1, 10, 0, "первое", "", false)
+	store.Record(1, 11, 10, "второе", "", false)
+	store.Record(1, 12, 11, "третье", "", false)
 
 	got := store.Context(1, 12)
 	want := "первое\n\nвторое\n\nтретье"
@@ -19,10 +19,10 @@ func TestContextFollowsReplyChain(t *testing.T) {
 func TestContextKeepsBranchesSeparate(t *testing.T) {
 	store := NewStore()
 
-	store.Record(1, 10, 0, "корень", false)
-	store.Record(1, 11, 10, "ветка А", false)
-	store.Record(1, 12, 11, "продолжение А", false)
-	store.Record(1, 13, 10, "ветка Б", false)
+	store.Record(1, 10, 0, "корень", "", false)
+	store.Record(1, 11, 10, "ветка А", "", false)
+	store.Record(1, 12, 11, "продолжение А", "", false)
+	store.Record(1, 13, 10, "ветка Б", "", false)
 
 	if got, want := store.Context(1, 12), "корень\n\nветка А\n\nпродолжение А"; got != want {
 		t.Errorf("ветка А = %q, хотим %q", got, want)
@@ -35,9 +35,9 @@ func TestContextKeepsBranchesSeparate(t *testing.T) {
 func TestChunkAliasesOfOneAnswer(t *testing.T) {
 	store := NewStore()
 
-	store.Record(2, 20, 0, "вопрос", false)
-	store.Record(2, 21, 20, "длинный ответ", true)
-	store.Record(2, 22, 21, "", true)
+	store.Record(2, 20, 0, "вопрос", "", false)
+	store.Record(2, 21, 20, "длинный ответ", "", true)
+	store.Record(2, 22, 21, "", "", true)
 
 	if !store.IsBot(2, 22) {
 		t.Fatal("второй чанк должен считаться сообщением бота")
@@ -59,8 +59,8 @@ func TestContextUnknownChat(t *testing.T) {
 
 func TestParent(t *testing.T) {
 	store := NewStore()
-	store.Record(1, 10, 0, "корень", false)
-	store.Record(1, 11, 10, "ответ", false)
+	store.Record(1, 10, 0, "корень", "", false)
+	store.Record(1, 11, 10, "ответ", "", false)
 
 	if got := store.Parent(1, 11); got != 10 {
 		t.Errorf("Parent(11) = %d, хотели 10", got)

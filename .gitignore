@@ -7,3 +7,4 @@ config.toml.bak-*
 *.new
 boot.pending
 boot.rolledback
+*.bak-*

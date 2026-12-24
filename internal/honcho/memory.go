@@ -10,6 +10,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+)
+
+const (
+	// promptContextTimeout — сколько ждать Honcho на блок памяти в промпте.
+	promptContextTimeout = 6 * time.Second
+	// peerLookupTimeout — резолв имени через /peers/list, когда кэш пуст.
+	peerLookupTimeout = 5 * time.Second
+	// peerAboutTimeout — запрос памяти для инструмента memory_about.
+	peerAboutTimeout = 8 * time.Second
 )
 
 // Options — общие параметры памяти.
@@ -129,6 +139,23 @@ func (m *Memory) Enabled(chatID int64) bool {
 	return ok
 }
 
+// Remember запоминает имя/username участника, даже если сообщение не пишется
+// в долговременную память (ссылка, короткая реплика).
+func (m *Memory) Remember(chatID int64, ev Event) {
+	if chat := m.chat(chatID); chat != nil {
+		chat.remember(ev)
+	}
+}
+
+// Resolve возвращает peer ID по имени, username или Telegram ID в рамках чата.
+func (m *Memory) Resolve(ctx context.Context, chatID int64, raw string) string {
+	chat := m.chat(chatID)
+	if chat == nil {
+		return ""
+	}
+	return chat.resolve(ctx, raw)
+}
+
 // Observe ставит в очередь сообщение человека.
 func (m *Memory) Observe(ev Event) {
 	chat := m.chat(ev.ChatID)
@@ -190,17 +217,28 @@ func (m *Memory) Prompt(ctx context.Context, chatID int64, refs []PeerRef, query
 		}
 		seen[ref.ID] = true
 
-		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, promptContextTimeout)
 		known, err := chat.client.PeerContext(callCtx, chat.botPeer, ref.ID, query, 25)
 		cancel()
+
+		var text string
 		if err != nil {
 			if !IsNotFound(err) {
 				chat.logf("память %s: context peer %s: %v", chat.botPeer, ref.ID, err)
 			}
-			continue
+		} else {
+			text = formatPeerContext(known, m.opts.ContextChars)
 		}
 
-		text := formatPeerContext(known, m.opts.ContextChars)
+		// Второй источник — локальная история чата (spool): свежие сообщения
+		// участника и совпадения по теме вопроса видны даже при пустой или
+		// недоступной долговременной памяти.
+		if local := localPeerMessages(chat, ref.ID, 4); local != "" {
+			text = strings.TrimSpace(text + "\n\nПоследние сообщения участника в чате:\n" + local)
+		}
+		if hits := localSearchMessages(chat, ref.ID, query, 3); hits != "" {
+			text = strings.TrimSpace(text + "\n\nПо теме вопроса в истории чата:\n" + hits)
+		}
 		if text == "" {
 			continue
 		}
@@ -250,6 +288,7 @@ func (c *chatMemory) resolve(ctx context.Context, raw string) string {
 	// После рестарта кэш пуст: имена лежат в metadata peer'ов Honcho.
 	peers, err := c.client.ListPeers(ctx)
 	if err != nil {
+		c.logf("память: список участников для %q: %v", raw, err)
 		return ""
 	}
 	c.mu.Lock()
@@ -263,14 +302,62 @@ func (c *chatMemory) resolve(ctx context.Context, raw string) string {
 		}
 	}
 	c.mu.Unlock()
-	return c.lookup(needle)
+	id := c.lookup(needle)
+	if id == "" {
+		c.logf("память: участник %q не найден", raw)
+	}
+	return id
+}
+
+// normalizeName приводит имя к compare-форме: lower, без пунктуации/эмодзи,
+// без @. Так «kyo» находит display name «kyo!».
+func normalizeName(s string) string {
+	s = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "@")))
+	var out strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
 }
 
 func (c *chatMemory) lookup(needle string) string {
+	needle = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(needle), "@")))
+	if needle == "" {
+		return ""
+	}
+	normNeedle := normalizeName(needle)
+	if normNeedle == "" {
+		return ""
+	}
+
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+
+	// 1. Точное совпадение username/имени (как было).
 	for id, info := range c.names {
 		if strings.ToLower(info.username) == needle || strings.ToLower(info.name) == needle {
+			return id
+		}
+	}
+	// 2. Точное совпадение после нормализации (kyo == kyo!).
+	for id, info := range c.names {
+		if normalizeName(info.username) == normNeedle || normalizeName(info.name) == normNeedle {
+			return id
+		}
+	}
+	// 3. Единственный кандидат по префиксу/подстроке; при неоднозначности — пусто.
+	candidates := make(map[string]bool, 2)
+	for id, info := range c.names {
+		un, nn := normalizeName(info.username), normalizeName(info.name)
+		if strings.HasPrefix(un, normNeedle) || strings.HasPrefix(nn, normNeedle) ||
+			strings.Contains(un, normNeedle) || strings.Contains(nn, normNeedle) {
+			candidates[id] = true
+		}
+	}
+	if len(candidates) == 1 {
+		for id := range candidates {
 			return id
 		}
 	}
@@ -290,16 +377,27 @@ func (c *chatMemory) logf(format string, args ...any) {
 
 func formatPeerContext(pc PeerContext, limit int) string {
 	var parts []string
+	card := ""
 	if len(pc.PeerCard) > 0 {
-		parts = append(parts, "Карточка:\n"+strings.Join(pc.PeerCard, "\n"))
+		card = "Карточка:\n" + strings.Join(pc.PeerCard, "\n")
+		parts = append(parts, card)
 	}
-	if text := strings.TrimSpace(pc.Representation); text != "" {
-		parts = append(parts, text)
+	if rep := strings.TrimSpace(pc.Representation); rep != "" {
+		if limit > 0 {
+			budget := limit - len([]rune(card))
+			if budget < 400 {
+				budget = 400
+			}
+			rep = tailRunes(rep, budget)
+		}
+		parts = append(parts, rep)
 	}
-	return trimRunes(strings.Join(parts, "\n\n"), limit)
+	return strings.Join(parts, "\n\n")
 }
 
-func trimRunes(s string, limit int) string {
+// tailRunes оставляет хвост текста: Honcho отдаёт explicit-наблюдения по
+// возрастанию даты, поэтому свежие факты в конце, а не в начале.
+func tailRunes(s string, limit int) string {
 	s = strings.TrimSpace(s)
 	if limit <= 0 {
 		return s
@@ -308,11 +406,11 @@ func trimRunes(s string, limit int) string {
 	if len(runes) <= limit {
 		return s
 	}
-	cut := string(runes[:limit])
-	if index := strings.LastIndexByte(cut, '\n'); index > limit/2 {
-		cut = cut[:index]
+	cut := string(runes[len(runes)-limit:])
+	if index := strings.IndexByte(cut, '\n'); index >= 0 && index < len(cut)/2 {
+		cut = cut[index+1:]
 	}
-	return strings.TrimSpace(cut) + "\n…"
+	return "…\n" + strings.TrimSpace(cut)
 }
 
 func transient(text string) bool {

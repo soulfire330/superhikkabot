@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot/models"
 
@@ -29,6 +30,12 @@ import (
 )
 
 var linkPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
+
+// linkFilterPattern ловит и голые www.-ссылки: их не пишем в долговременную память.
+var linkFilterPattern = regexp.MustCompile(`(?i)(https?://|www\.)[^\s<>"']+`)
+
+// mentionPattern — запасной разбор @username, если Telegram не прислал entity.
+var mentionPattern = regexp.MustCompile(`@[A-Za-z0-9_]{3,}`)
 
 // Deps — всё, что нужно роутеру.
 type Deps struct {
@@ -93,7 +100,7 @@ func (b *Bot) Handle(ctx context.Context, msg *models.Message) {
 		return
 	}
 
-	b.deps.Dialog.Record(msg.Chat.ID, msg.ID, replyID(msg), text, false)
+	b.deps.Dialog.Record(msg.Chat.ID, msg.ID, replyID(msg), text, userLabel(msg.From), false)
 	b.observeMemory(msg, raw)
 
 	if strings.HasPrefix(text, "/start") {
@@ -226,9 +233,6 @@ func (b *Bot) observeMemory(msg *models.Message, raw string) {
 	if b.deps.Config != nil {
 		minWords = b.deps.Config.Honcho.MinWords
 	}
-	if memorySkipped(msg, raw, minWords) {
-		return
-	}
 
 	created := time.Now()
 	if msg.Date != 0 {
@@ -240,7 +244,7 @@ func (b *Bot) observeMemory(msg *models.Message, raw string) {
 		created = editDate
 	}
 
-	b.deps.Memory.Observe(honcho.Event{
+	ev := honcho.Event{
 		Kind:      "human",
 		ChatID:    msg.Chat.ID,
 		MessageID: msg.ID,
@@ -254,7 +258,24 @@ func (b *Bot) observeMemory(msg *models.Message, raw string) {
 		MediaType: mediaType(msg),
 		Forward:   forwardInfo(msg.ForwardOrigin),
 		EditDate:  editDate,
-	})
+	}
+	// Имена и username помним для всех участников, даже если сообщение не пишем.
+	b.deps.Memory.Remember(ev.ChatID, ev)
+
+	// Ссылки в долговременную память не пишем: выкидываем URL и смотрим, осталось
+	// ли содержательное сообщение (по порогу min_words).
+	clean := stripLinks(raw)
+	if memorySkipped(msg, clean, minWords) {
+		return
+	}
+	ev.Text = clean
+	b.deps.Memory.Observe(ev)
+}
+
+// stripLinks убирает URL из текста и схлопывает пробелы.
+func stripLinks(text string) string {
+	cleaned := linkFilterPattern.ReplaceAllString(text, " ")
+	return strings.Join(strings.Fields(cleaned), " ")
 }
 
 // memorySkipped отсеивает пересланное, посты каналов и слишком короткие
@@ -755,6 +776,11 @@ func (b *Bot) answerPrompt(ctx context.Context, msg *models.Message, question st
 		if history != "" {
 			parts = append(parts, "Контекст разговора:\n"+history)
 		}
+		// Свежие сообщения чата независимо от ветки реплаев: без них вопрос
+		// «что говорил X» при сообщении без реплая вообще не видит чат.
+		if recent := b.deps.Dialog.Recent(msg.Chat.ID, 25, 3000); recent != "" {
+			parts = append(parts, "Последние сообщения чата (свежий контекст):\n"+recent)
+		}
 	}
 
 	if memory := b.memoryPrompt(ctx, msg, question); memory != "" {
@@ -772,8 +798,8 @@ func (b *Bot) memoryPrompt(ctx context.Context, msg *models.Message, question st
 		return ""
 	}
 
-	refs := make([]honcho.PeerRef, 0, 2)
-	seen := make(map[string]bool, 2)
+	refs := make([]honcho.PeerRef, 0, 4)
+	seen := make(map[string]bool, 4)
 	add := func(from *models.User) {
 		if from == nil || from.IsBot {
 			return
@@ -785,12 +811,59 @@ func (b *Bot) memoryPrompt(ctx context.Context, msg *models.Message, question st
 		seen[id] = true
 		refs = append(refs, honcho.PeerRef{ID: id, Label: userLabel(from)})
 	}
+	addMention := func(username string, user *models.User) {
+		if user != nil {
+			add(user)
+			return
+		}
+		username = strings.TrimSpace(strings.TrimPrefix(username, "@"))
+		if username == "" {
+			return
+		}
+		if botUser := b.botUsername(); botUser != "" && strings.EqualFold(username, botUser) {
+			return
+		}
+		resolveCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		id := b.deps.Memory.Resolve(resolveCtx, msg.Chat.ID, username)
+		cancel()
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		refs = append(refs, honcho.PeerRef{ID: id, Label: "@" + username})
+	}
+
 	add(msg.From)
 	if msg.ReplyToMessage != nil {
 		add(msg.ReplyToMessage.From)
 	}
 
+	text := messageText(msg)
+	entities := append([]models.MessageEntity{}, msg.Entities...)
+	entities = append(entities, msg.CaptionEntities...)
+	for _, entity := range entities {
+		switch entity.Type {
+		case models.MessageEntityTypeTextMention:
+			addMention("", entity.User)
+		case models.MessageEntityTypeMention:
+			addMention(entityText(text, entity), nil)
+		}
+	}
+	// Запасной путь: Telegram иногда не присылает entities, но @username в тексте есть.
+	for _, match := range mentionPattern.FindAllString(text, -1) {
+		addMention(match, nil)
+	}
+
 	return b.deps.Memory.Prompt(ctx, msg.Chat.ID, refs, question)
+}
+
+// entityText вырезает фрагмент сообщения по entity (offset/length в UTF-16).
+func entityText(text string, entity models.MessageEntity) string {
+	units := utf16.Encode([]rune(text))
+	if entity.Offset < 0 || entity.Length <= 0 || entity.Offset+entity.Length > len(units) {
+		return ""
+	}
+	return string(utf16.Decode(units[entity.Offset : entity.Offset+entity.Length]))
 }
 
 // quotedReply описывает сообщение, на которое ответили, и его автора.

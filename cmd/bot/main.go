@@ -145,11 +145,11 @@ func main() {
 			for i, id := range ids {
 				// Все чанки одного ответа — алиасы первого: реплай на любой поднимает весь ответ.
 				if i == 0 {
-					history.Record(chatID, id, replyTo, text, true)
+					history.Record(chatID, id, replyTo, text, "Ассистент", true)
 					first = id
 					continue
 				}
-				history.Record(chatID, id, first, "", true)
+				history.Record(chatID, id, first, "", "Ассистент", true)
 			}
 			if memory != nil && len(ids) > 0 {
 				memory.BotMessage(chatID, ids[0], text, replyTo)
