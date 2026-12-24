@@ -118,6 +118,7 @@ func main() {
 				ChatID:    chat.ChatID,
 				Workspace: chat.Workspace,
 				APIKey:    key,
+				Aliases:   chat.Aliases,
 				BotPeer:   chat.BotPeer,
 			})
 		}

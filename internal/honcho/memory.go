@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -39,6 +40,9 @@ type ChatOptions struct {
 	Workspace string
 	APIKey    string
 	BotPeer   string
+	// Aliases — необязательные прозвища/русские формы имён: peer ID → список
+	// («336690994»: ["мистер ю", "ю"]). Резолвятся как синонимы имени.
+	Aliases map[string][]string
 }
 
 // PeerRef — участник, о котором надо подмешать память в промпт.
@@ -65,6 +69,7 @@ type chatMemory struct {
 
 	mu        sync.RWMutex
 	names     map[string]peerInfo
+	aliases   map[string][]string
 	namesOnce sync.Once
 }
 
@@ -113,6 +118,7 @@ func New(opts Options, chats []ChatOptions) (*Memory, error) {
 			recorder: recorder,
 			botPeer:  chat.BotPeer,
 			names:    make(map[string]peerInfo),
+			aliases:  cloneAliases(chat.Aliases),
 		}
 	}
 	return memory, nil
@@ -169,8 +175,9 @@ func (m *Memory) Roster(ctx context.Context, chatID int64) []PeerRef {
 	chat.seedNames()
 
 	type entry struct {
-		id   string
-		info peerInfo
+		id      string
+		info    peerInfo
+		aliases []string
 	}
 	chat.mu.RLock()
 	entries := make([]entry, 0, len(chat.names))
@@ -181,7 +188,7 @@ func (m *Memory) Roster(ctx context.Context, chatID int64) []PeerRef {
 		if strings.TrimSpace(info.name) == "" && strings.TrimSpace(info.username) == "" {
 			continue
 		}
-		entries = append(entries, entry{id: id, info: info})
+		entries = append(entries, entry{id: id, info: info, aliases: chat.aliases[id]})
 	}
 	chat.mu.RUnlock()
 	sort.Slice(entries, func(i, j int) bool {
@@ -193,12 +200,12 @@ func (m *Memory) Roster(ctx context.Context, chatID int64) []PeerRef {
 	})
 	refs := make([]PeerRef, 0, len(entries))
 	for _, e := range entries {
-		refs = append(refs, PeerRef{ID: e.id, Label: rosterLabel(e.id, e.info)})
+		refs = append(refs, PeerRef{ID: e.id, Label: rosterLabel(e.id, e.info, e.aliases)})
 	}
 	return refs
 }
 
-func rosterLabel(id string, info peerInfo) string {
+func rosterLabel(id string, info peerInfo, aliases []string) string {
 	name := strings.TrimSpace(info.name)
 	username := strings.TrimPrefix(strings.TrimSpace(info.username), "@")
 	if name == "" {
@@ -207,17 +214,102 @@ func rosterLabel(id string, info peerInfo) string {
 	if name == "" {
 		name = id
 	}
-	details := make([]string, 0, 2)
+	details := make([]string, 0, 3)
 	if username != "" && !strings.EqualFold(username, name) {
 		details = append(details, "@"+username)
 	}
 	if id != "" {
 		details = append(details, "ID "+id)
 	}
+	if len(aliases) > 0 {
+		details = append(details, "также: "+strings.Join(aliases, ", "))
+	}
 	if len(details) == 0 {
 		return name
 	}
-	return name + " (" + strings.Join(details, ", ") + ")"
+	return name + " (" + strings.Join(details, "; ") + ")"
+}
+
+func cloneAliases(in map[string][]string) map[string][]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(in))
+	for id, list := range in {
+		out[id] = append([]string(nil), list...)
+	}
+	return out
+}
+
+// Mentioned возвращает участников, чьи настроенные прозвища (aliases) есть в
+// тексте. Нужно, чтобы «мистер ю» детерминированно подмешивал память You,
+// даже если модель не догадается звать memory_about.
+func (m *Memory) Mentioned(chatID int64, text string) []PeerRef {
+	chat := m.chat(chatID)
+	if chat == nil || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	chat.seedNames()
+	chat.mu.RLock()
+	defer chat.mu.RUnlock()
+	refs := make([]PeerRef, 0, 2)
+	seen := make(map[string]bool, 2)
+	for id, list := range chat.aliases {
+		if id == chat.botPeer || seen[id] {
+			continue
+		}
+		matched := false
+		for _, alias := range list {
+			if containsPhraseFold(text, alias) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		seen[id] = true
+		refs = append(refs, PeerRef{ID: id, Label: rosterLabel(id, chat.names[id], list)})
+	}
+	return refs
+}
+
+func containsPhraseFold(text, phrase string) bool {
+	p := strings.ToLower(strings.TrimSpace(phrase))
+	if p == "" {
+		return false
+	}
+	t := strings.ToLower(text)
+	for start := 0; start <= len(t); {
+		i := strings.Index(t[start:], p)
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len(p)
+		beforeOK := i == 0
+		if !beforeOK {
+			r, _ := utf8.DecodeLastRuneInString(t[:i])
+			beforeOK = !isWordRune(r)
+		}
+		afterOK := end >= len(t)
+		if !afterOK {
+			r, _ := utf8.DecodeRuneInString(t[end:])
+			afterOK = !isWordRune(r)
+		}
+		if beforeOK && afterOK {
+			return true
+		}
+		start = i + len(p)
+		if start <= i {
+			return false
+		}
+	}
+	return false
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // seedNames один раз наполняет кэш имён из локального spool.jsonl: после
@@ -364,7 +456,14 @@ func (c *chatMemory) remember(ev Event) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.names[ev.PeerID] = peerInfo{name: ev.Name, username: ev.Username}
+	prev := c.names[ev.PeerID]
+	if ev.Name != "" {
+		prev.name = ev.Name
+	}
+	if ev.Username != "" {
+		prev.username = ev.Username
+	}
+	c.names[ev.PeerID] = prev
 }
 
 func (c *chatMemory) resolve(ctx context.Context, raw string) string {
@@ -441,6 +540,14 @@ func (c *chatMemory) lookup(needle string) string {
 	for id, info := range c.names {
 		if normalizeName(info.username) == normNeedle || normalizeName(info.name) == normNeedle {
 			return id
+		}
+	}
+	// 2a. Настроенные прозвища/русские формы («мистер ю» → You, «хайзе» → Haise).
+	for id, list := range c.aliases {
+		for _, alias := range list {
+			if normalizeName(alias) == normNeedle {
+				return id
+			}
 		}
 	}
 	// 3. Единственный кандидат по префиксу/подстроке; при неоднозначности — пусто.

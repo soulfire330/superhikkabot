@@ -35,7 +35,38 @@ func TestRosterFromSpool(t *testing.T) {
 	if !strings.Contains(text, "You (ID 336690994)") {
 		t.Fatalf("нет You в ростере: %q", text)
 	}
-	if !strings.Contains(text, "kyo! (@copeambassador, ID 8885882980)") {
+	if !strings.Contains(text, "kyo! (@copeambassador; ID 8885882980)") {
 		t.Fatalf("нет kyo с username: %q", text)
+	}
+}
+
+func TestAliasesResolveAndMention(t *testing.T) {
+	chat := &chatMemory{
+		botPeer: "bot",
+		names: map[string]peerInfo{
+			"336690994": {name: "You"},
+			"272246668": {name: "Haise"},
+		},
+		aliases: map[string][]string{
+			"336690994": {"мистер ю", "ю"},
+			"272246668": {"хайзе"},
+		},
+	}
+	m := &Memory{chats: map[int64]*chatMemory{1: chat}}
+	if got := m.Resolve(context.Background(), 1, "мистер ю"); got != "336690994" {
+		t.Fatalf("Resolve(мистер ю) = %q, хотим 336690994", got)
+	}
+	if got := m.Resolve(context.Background(), 1, "хайзе"); got != "272246668" {
+		t.Fatalf("Resolve(хайзе) = %q, хотим 272246668", got)
+	}
+	refs := m.Mentioned(1, "бро мистер ю кто такой")
+	if len(refs) != 1 || refs[0].ID != "336690994" {
+		t.Fatalf("Mentioned = %+v, хотим только You", refs)
+	}
+	if !strings.Contains(refs[0].Label, "также: мистер ю, ю") {
+		t.Fatalf("в метке нет алиасов: %q", refs[0].Label)
+	}
+	if got := m.Mentioned(1, "лимит на юнит"); len(got) != 0 {
+		t.Fatalf("ложное срабатывание алиаса: %+v", got)
 	}
 }

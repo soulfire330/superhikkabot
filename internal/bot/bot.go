@@ -874,6 +874,15 @@ func (b *Bot) memoryPrompt(ctx context.Context, msg *models.Message, question st
 	for _, match := range mentionPattern.FindAllString(text, -1) {
 		addMention(match, nil)
 	}
+	// Настроенные прозвища («мистер ю», «хайзе»): подмешиваем память адресата
+	// даже если модель не сопоставила прозвище с участником.
+	for _, ref := range b.deps.Memory.Mentioned(msg.Chat.ID, text) {
+		if seen[ref.ID] {
+			continue
+		}
+		seen[ref.ID] = true
+		refs = append(refs, ref)
+	}
 
 	return b.deps.Memory.Prompt(ctx, msg.Chat.ID, refs, question)
 }

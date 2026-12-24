@@ -133,6 +133,9 @@ type HonchoChat struct {
 	// APIKeyEnv — имя переменной окружения с workspace-scoped JWT.
 	APIKeyEnv string `toml:"api_key_env"`
 	BotPeer   string `toml:"bot_peer"`
+	// Aliases — прозвища/русские формы имён: Telegram ID → список алиасов.
+	// Используются в ростере, резолвере и авто-подмешивании памяти.
+	Aliases map[string][]string `toml:"aliases"`
 }
 
 func defaults() Config {
