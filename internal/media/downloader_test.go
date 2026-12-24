@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestShortLinksUseMediaProxy(t *testing.T) {
@@ -58,6 +59,7 @@ func TestIsTransientError(t *testing.T) {
 		{"unsupported", fmt.Errorf("%w: url", ErrUnsupported), false},
 		{"unknown", errors.New("some parse error"), false},
 		{"canceled", context.Canceled, false},
+		{"attemptDeadline", context.DeadlineExceeded, true},
 	}
 
 	for _, tc := range cases {
@@ -165,10 +167,10 @@ func TestTikTokFallbackDownloadsVideo(t *testing.T) {
 	})
 	target := Target{URL: "https://www.tiktok.com/@user/video/1", Platform: PlatformTikTok, Kind: KindVideo}
 
-	got, err := downloader.tiktokFallback(context.Background(), target, t.TempDir(),
+	got, err := downloader.fallbackTikTok(context.Background(), target, t.TempDir(),
 		errors.New("Video not available, status code 10231"))
 	if err != nil {
-		t.Fatalf("tiktokFallback: %v", err)
+		t.Fatalf("fallbackTikTok: %v", err)
 	}
 	if got.Kind != KindVideo || got.Duration != 13 {
 		t.Fatalf("получили %+v, ждали видео на 13 секунд", got)
@@ -186,10 +188,108 @@ func TestTikTokFallbackDisabledIsUnavailable(t *testing.T) {
 	downloader := NewCLIDownloader(CLIConfig{})
 	target := Target{URL: "https://www.tiktok.com/@user/video/1", Platform: PlatformTikTok, Kind: KindVideo}
 
-	_, err := downloader.tiktokFallback(context.Background(), target, t.TempDir(),
+	_, err := downloader.fallbackTikTok(context.Background(), target, t.TempDir(),
 		errors.New("Video not available, status code 10231"))
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("ошибка = %v, ждали ErrUnavailable", err)
+	}
+}
+
+func TestRunWithRetriesBoundsEachAttempt(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "attempted")
+	script := writeScript(t, dir, `#!/bin/sh
+if [ ! -f "$MARKER" ]; then
+	touch "$MARKER"
+	sleep 5
+fi
+exit 0
+`)
+
+	downloader := NewCLIDownloader(CLIConfig{Retries: 1, AttemptTimeout: 200 * time.Millisecond})
+	t.Setenv("MARKER", marker)
+
+	if err := downloader.runWithRetries(context.Background(), script, nil); err != nil {
+		t.Fatalf("runWithRetries: %v", err)
+	}
+}
+
+func TestRunWithRetriesStopsOnParentDeadline(t *testing.T) {
+	dir := t.TempDir()
+	counter := filepath.Join(dir, "count")
+	script := writeScript(t, dir, `#!/bin/sh
+echo x >> "$COUNTER"
+sleep 5
+`)
+
+	downloader := NewCLIDownloader(CLIConfig{Retries: 3, AttemptTimeout: 10 * time.Second})
+	t.Setenv("COUNTER", counter)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+
+	err := downloader.runWithRetries(ctx, script, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ошибка = %v, ждали DeadlineExceeded", err)
+	}
+	data, _ := os.ReadFile(counter)
+	if got := strings.Count(string(data), "x"); got != 1 {
+		t.Errorf("запусков = %d, ждали 1", got)
+	}
+}
+
+func TestIsFallbackWorthy(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"timeout", fmt.Errorf("yt-dlp: %w: попытка дольше 90s", context.DeadlineExceeded), true},
+		{"network", errors.New("yt-dlp: read tcp: i/o timeout"), true},
+		{"region", errors.New("yt-dlp: status code 10231"), true},
+		{"tooLarge", fmt.Errorf("%w: 100 bytes", ErrTooLarge), false},
+		{"tooLong", ErrTooLong, false},
+		{"noMedia", ErrNoMedia, false},
+		{"canceled", context.Canceled, false},
+	}
+	for _, tc := range cases {
+		if got := isFallbackWorthy(tc.err); got != tc.want {
+			t.Errorf("%s: isFallbackWorthy = %v, ждали %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDownloadFallsBackOnNetworkTimeout(t *testing.T) {
+	mediaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("fake video bytes"))
+	}))
+	defer mediaServer.Close()
+
+	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"code":0,"msg":"success","data":{"play":%q,"duration":13}}`, mediaServer.URL+"/video.mp4")
+	}))
+	defer apiServer.Close()
+
+	dir := t.TempDir()
+	script := writeScript(t, dir, `#!/bin/sh
+echo "ERROR: read tcp: i/o timeout" >&2
+exit 1
+`)
+
+	downloader := NewCLIDownloader(CLIConfig{
+		YTDLP:             script,
+		TikTokFallbackURL: apiServer.URL,
+		MaxFileSize:       1 << 20,
+		MaxDuration:       600,
+	})
+	target := Target{URL: "https://www.tiktok.com/@user/video/1", Platform: PlatformTikTok, Kind: KindVideo}
+
+	got, err := downloader.Download(context.Background(), target, dir)
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	if got.Kind != KindVideo || got.Duration != 13 {
+		t.Fatalf("получили %+v, ждали видео на 13 секунд", got)
 	}
 }
 

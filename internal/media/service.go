@@ -236,12 +236,16 @@ func (s *Service) removePlaceholder(ctx context.Context, req Request) {
 }
 
 // fail показывает причину в плейсхолдере человеческим языком.
-func (s *Service) fail(ctx context.Context, req Request, err error) {
+// Редактирование сообщения не должно зависеть от истёкшего дедлайна
+// самой загрузки, иначе пользователь навсегда остаётся на «⏳ Downloading…».
+func (s *Service) fail(parent context.Context, req Request, err error) {
 	s.logger.Printf("media: %s: %v", req.URL, err)
 	if req.Placeholder == 0 {
 		return
 	}
 
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
+	defer cancel()
 	_ = s.tg.Edit(ctx, req.ChatID, req.Placeholder, failText(err))
 }
 

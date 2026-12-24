@@ -42,8 +42,14 @@ type CLIConfig struct {
 	// Retries — сколько дополнительных попыток делать при временных сетевых ошибках.
 	Retries int
 	// TikTokFallbackURL — публичный JSON-резолвер TikTok на случай, когда сам
-	// TikTok отдаёт видео только части регионов. Пусто — fallback выключен.
+	// TikTok отдаёт видео только части регионов или сеть подтормаживает.
+	// Пусто — fallback выключен.
 	TikTokFallbackURL string
+	// AttemptTimeout — потолок на одну попытку yt-dlp/gallery-dl.
+	// Без него зависший CLI съедает весь бюджет запроса и ретраи не запускаются.
+	AttemptTimeout time.Duration
+	// FallbackTimeout — потолок на резолвер TikTok.
+	FallbackTimeout time.Duration
 }
 
 // CLIDownloader скачивает медиа через yt-dlp (видео) и gallery-dl (фото).
@@ -68,6 +74,12 @@ func NewCLIDownloader(cfg CLIConfig) *CLIDownloader {
 	}
 	if cfg.Retries < 0 {
 		cfg.Retries = 0
+	}
+	if cfg.AttemptTimeout <= 0 {
+		cfg.AttemptTimeout = 60 * time.Second
+	}
+	if cfg.FallbackTimeout <= 0 {
+		cfg.FallbackTimeout = 60 * time.Second
 	}
 
 	client := &http.Client{
@@ -103,22 +115,11 @@ func (d *CLIDownloader) Download(ctx context.Context, target Target, dir string)
 
 	switch target.Platform {
 	case PlatformTikTok:
-		switch target.Kind {
-		case KindPhoto:
-			return d.downloadPhotos(ctx, target, filepath.Join(dir, "photo"))
-		case KindVideo:
-			return d.downloadVideo(ctx, target, filepath.Join(dir, "video"))
-		default:
-			// Короткая ссылка: чаще видео, но бывает и фотопост.
-			got, err := d.downloadVideo(ctx, target, filepath.Join(dir, "video"))
-			if err == nil {
-				return got, nil
-			}
-			if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooLong) {
-				return Downloaded{}, err
-			}
-			return d.downloadPhotos(ctx, target, filepath.Join(dir, "photo"))
+		got, err := d.downloadTikTok(ctx, target, dir)
+		if err == nil || ctx.Err() != nil || !isFallbackWorthy(err) {
+			return got, err
 		}
+		return d.fallbackTikTok(ctx, target, dir, err)
 
 	case PlatformInstagram:
 		switch target.Kind {
@@ -140,6 +141,26 @@ func (d *CLIDownloader) Download(ctx context.Context, target Target, dir string)
 	}
 
 	return Downloaded{}, ErrUnsupported
+}
+
+// downloadTikTok пробует основной путь (yt-dlp и/или gallery-dl).
+// Fallback запускается уже в Download, чтобы на короткой ссылке не дёргать
+// его дважды и не тратить бюджет на длинную цепочку из шести попыток CLI.
+func (d *CLIDownloader) downloadTikTok(ctx context.Context, target Target, dir string) (Downloaded, error) {
+	switch target.Kind {
+	case KindPhoto:
+		return d.downloadPhotos(ctx, target, filepath.Join(dir, "photo"))
+	case KindVideo:
+		return d.downloadVideo(ctx, target, filepath.Join(dir, "video"))
+	default:
+		// Короткая ссылка: чаще видео, но бывает и фотопост.
+		got, err := d.downloadVideo(ctx, target, filepath.Join(dir, "video"))
+		if err == nil || ctx.Err() != nil ||
+			errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooLong) {
+			return got, err
+		}
+		return d.downloadPhotos(ctx, target, filepath.Join(dir, "photo"))
+	}
 }
 
 func (d *CLIDownloader) resolve(ctx context.Context, target Target) Target {
@@ -184,11 +205,7 @@ func (d *CLIDownloader) downloadVideo(ctx context.Context, target Target, dir st
 	}
 
 	if err := d.runWithRetries(ctx, d.cfg.YTDLP, d.ytdlpArgs(target, dir)); err != nil {
-		got, fallbackErr := d.tiktokFallback(ctx, target, dir, err)
-		if fallbackErr == nil {
-			return got, nil
-		}
-		return Downloaded{}, fallbackErr
+		return Downloaded{}, err
 	}
 
 	files := collectFiles(dir, videoExtensions)
@@ -218,11 +235,7 @@ func (d *CLIDownloader) downloadPhotos(ctx context.Context, target Target, dir s
 	}
 
 	if err := d.runWithRetries(ctx, d.cfg.GalleryDL, d.galleryArgs(target, dir)); err != nil {
-		got, fallbackErr := d.tiktokFallback(ctx, target, dir, err)
-		if fallbackErr == nil {
-			return got, nil
-		}
-		return Downloaded{}, fallbackErr
+		return Downloaded{}, err
 	}
 
 	images := collectFiles(dir, imageExtensions)
@@ -281,9 +294,9 @@ func (d *CLIDownloader) ytdlpArgs(target Target, dir string) []string {
 		"--format", format,
 		"--merge-output-format", "mp4",
 		"--max-filesize", strconv.FormatInt(d.cfg.MaxFileSize, 10),
-		"--socket-timeout", "30",
-		"--retries", "2",
-		"--fragment-retries", "2",
+		"--socket-timeout", "15",
+		"--retries", "1",
+		"--fragment-retries", "1",
 	}
 
 	if d.cfg.Proxy != "" {
@@ -320,24 +333,44 @@ func (d *CLIDownloader) validate(path string) error {
 	return nil
 }
 
-// tiktokFallback пробует другой путь, когда TikTok отдаёт пост только части
-// регионов. yt-dlp и gallery-dl в этом случае видят status code 10231/10204,
-// хотя сам пост существует.
-func (d *CLIDownloader) tiktokFallback(ctx context.Context, target Target, dir string, original error) (Downloaded, error) {
-	if target.Platform != PlatformTikTok || !isTikTokUnavailable(original) {
+// isFallbackWorthy отличает ошибки, где другой резолвер может помочь, от
+// постоянных (пост слишком большой/длинный, медиа нет, неподдерживаемая ссылка).
+// Раньше fallback вызывался только при региональной блокировке; из-за этого
+// зависший через прокси yt-dlp просто выжидал весь таймаут и возвращал
+// «The download timed out», хотя tikwm отдавал тот же ролик за несколько секунд.
+func isFallbackWorthy(err error) bool {
+	if err == nil || errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooLong) ||
+		errors.Is(err, ErrNoMedia) || errors.Is(err, ErrUnsupported) {
+		return false
+	}
+	return isTikTokUnavailable(err) || isTransientError(err)
+}
+
+// fallbackTikTok пробует публичный JSON-резолвер, когда основной путь упёрся
+// в регион или в сетевой сбой/таймаут. Ограничиваем его отдельным дедлайном,
+// чтобы он не съел остаток бюджета целиком.
+func (d *CLIDownloader) fallbackTikTok(ctx context.Context, target Target, dir string, original error) (Downloaded, error) {
+	if d.cfg.TikTokFallbackURL == "" {
+		if isTikTokUnavailable(original) {
+			return Downloaded{}, fmt.Errorf("%w: %v", ErrUnavailable, original)
+		}
 		return Downloaded{}, original
 	}
-	if d.cfg.TikTokFallbackURL == "" {
-		return Downloaded{}, fmt.Errorf("%w: %v", ErrUnavailable, original)
-	}
+
+	ctx, cancel := context.WithTimeout(ctx, d.cfg.FallbackTimeout)
+	defer cancel()
 
 	got, err := d.downloadTikTokFallback(ctx, target, dir)
 	if err == nil {
+		log.Printf("media: TikTok fallback сработал после ошибки: %v", original)
 		return got, nil
 	}
 
 	log.Printf("media: TikTok fallback не сработал: %v (исходная ошибка: %v)", err, original)
-	return Downloaded{}, fmt.Errorf("%w: %v", ErrUnavailable, original)
+	if isTikTokUnavailable(original) {
+		return Downloaded{}, fmt.Errorf("%w: %v", ErrUnavailable, original)
+	}
+	return Downloaded{}, original
 }
 
 func isTikTokUnavailable(err error) bool {
@@ -543,23 +576,38 @@ func (d *CLIDownloader) downloadFile(ctx context.Context, rawURL, path string, l
 }
 
 // runWithRetries запускает CLI и повторяет попытку при временных сетевых сбоях.
+// Каждая попытка имеет свой потолок: иначе один зависший процесс съедает весь
+// общий таймаут задания, и ретраи вообще не успевают запуститься.
 func (d *CLIDownloader) runWithRetries(ctx context.Context, bin string, args []string) error {
 	attempts := d.cfg.Retries + 1
 	var err error
 
 	for attempt := 0; attempt < attempts; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if attempt > 0 {
 			if waitErr := sleepContext(ctx, retryDelay(attempt)); waitErr != nil {
-				return err
+				return waitErr
 			}
 			log.Printf("media: %s, повтор %d/%d после ошибки: %v", filepath.Base(bin), attempt, d.cfg.Retries, err)
 		}
 
-		err = runCommand(ctx, bin, args)
-		if err == nil {
-			return nil
+		attemptCtx, cancel := context.WithTimeout(ctx, d.cfg.AttemptTimeout)
+		runErr := runCommand(attemptCtx, bin, args)
+		// exec.CommandContext при убийстве по дедлайну возвращает «signal: killed»,
+		// а не ctx.Err(). Приводим к DeadlineExceeded, чтобы ретрай и fallback
+		// распознали именно таймаут попытки.
+		if ctx.Err() == nil && errors.Is(attemptCtx.Err(), context.DeadlineExceeded) {
+			runErr = fmt.Errorf("%s: %w: попытка дольше %s", bin, context.DeadlineExceeded, d.cfg.AttemptTimeout)
 		}
-		if !isTransientError(err) {
+		cancel()
+
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err = runErr
+		if err == nil || !isTransientError(err) {
 			return err
 		}
 	}
@@ -594,8 +642,13 @@ func isTransientError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	// DeadlineExceeded здесь — таймаут отдельной попытки, а не всего задания:
+	// общий дедлайн проверяется в runWithRetries до запуска следующей попытки.
+	if errors.Is(err, context.Canceled) {
 		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
 	}
 	if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrTooLong) ||
 		errors.Is(err, ErrNoMedia) || errors.Is(err, ErrUnsupported) ||
