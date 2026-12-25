@@ -25,6 +25,7 @@ const (
 	maxCarouselPhotos = 50
 	parseErrorSnippet = "can't parse entities"
 	pollTimeout       = time.Minute
+	sendTimeout       = 5 * time.Minute
 	downloadTimeout   = 2 * time.Minute
 	// Telegram гасит индикатор набора через 5 секунд, поэтому обновляем его чаще.
 	typingInterval = 4 * time.Second
@@ -83,13 +84,16 @@ func New(ctx context.Context, opts Options) (*Client, error) {
 			}
 		}),
 	}
-	if opts.Transport != nil {
-		// Транспорт с прокси нужен и поллингу, и отправке файлов.
-		options = append(options, bot.WithHTTPClient(pollTimeout, &http.Client{
-			Transport: opts.Transport,
-			Timeout:   pollTimeout,
-		}))
+	baseTransport := opts.Transport
+	if baseTransport == nil {
+		baseTransport = http.DefaultTransport
 	}
+	// Поллинг ограничен минутой, а отправка медиа может идти минутами при
+	// медленном канале: http.Client.Timeout общий на все запросы, поэтому
+	// дедлайн задаём через транспорт по пути запроса.
+	options = append(options, bot.WithHTTPClient(pollTimeout, &http.Client{
+		Transport: &deadlineTransport{base: baseTransport, poll: pollTimeout, send: sendTimeout},
+	}))
 
 	api, err := bot.New(opts.Token, options...)
 	if err != nil {
@@ -108,6 +112,40 @@ func New(ctx context.Context, opts Options) (*Client, error) {
 		id:         me.ID,
 		logger:     opts.Logger,
 	}, nil
+}
+
+// deadlineTransport ставит дедлайн на каждый HTTP-запрос: getUpdates живёт
+// минуту (как и long-poll), остальные вызовы Bot API (включая sendVideo,
+// editMessageMedia, sendRichMessage) — до пяти минут на медленном канале.
+type deadlineTransport struct {
+	base       http.RoundTripper
+	poll, send time.Duration
+}
+
+func (t *deadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	timeout := t.send
+	if strings.HasSuffix(req.URL.Path, "/getUpdates") {
+		timeout = t.poll
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), timeout)
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &cancelReadCloser{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+type cancelReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
 }
 
 // Username возвращает username без @.
