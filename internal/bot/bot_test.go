@@ -163,7 +163,6 @@ func TestAnswerPromptQuotesReply(t *testing.T) {
 	got := router.answerPrompt(context.Background(), msg, "о чём это?")
 	want := "Сообщение, на которое ответили:\nПользователь Иван: текст человека\n\n" +
 		"Контекст разговора:\nраньше в чате\n\n" +
-		"Последние сообщения чата (свежий контекст):\nПользователь: раньше в чате\nПользователь: текст человека\nПользователь: open о чём это?\n\n" +
 		"Вопрос: о чём это?"
 	if got != want {
 		t.Errorf("answerPrompt = %q, хотим %q", got, want)

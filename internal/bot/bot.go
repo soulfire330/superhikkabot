@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf16"
 
 	"github.com/go-telegram/bot/models"
 
@@ -33,9 +32,6 @@ var linkPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
 // linkFilterPattern ловит и голые www.-ссылки: их не пишем в долговременную память.
 var linkFilterPattern = regexp.MustCompile(`(?i)(https?://|www\.)[^\s<>"']+`)
-
-// mentionPattern — запасной разбор @username, если Telegram не прислал entity.
-var mentionPattern = regexp.MustCompile(`@[A-Za-z0-9_]{3,}`)
 
 // Deps — всё, что нужно роутеру.
 type Deps struct {
@@ -762,7 +758,8 @@ func (b *Bot) answer(ctx context.Context, msg *models.Message, question string) 
 
 // answerPrompt собирает промпт: сообщение-реплай отдельным блоком (его может
 // написать другой человек или бот), затем история ветки до этого реплая,
-// память о собеседниках и вопрос.
+// карточка автора и вопрос. Недавний разговор и выводы памяти сюда не попадают:
+// новая команда начинается с новой точки, а прошлое модель достаёт инструментами.
 // Реплай не дублируется в истории: Context строится от его родителя.
 func (b *Bot) answerPrompt(ctx context.Context, msg *models.Message, question string) string {
 	var parts []string
@@ -776,124 +773,27 @@ func (b *Bot) answerPrompt(ctx context.Context, msg *models.Message, question st
 		if history != "" {
 			parts = append(parts, "Контекст разговора:\n"+history)
 		}
-		// Свежие сообщения чата независимо от ветки реплаев: без них вопрос
-		// «что говорил X» при сообщении без реплая вообще не видит чат.
-		if recent := b.deps.Dialog.Recent(msg.Chat.ID, 25, 3000); recent != "" {
-			parts = append(parts, "Последние сообщения чата (свежий контекст):\n"+recent)
-		}
 	}
 
-	if roster := b.rosterPrompt(ctx, msg); roster != "" {
-		parts = append(parts, "Участники чата (имя, username, ID — для поиска в памяти):\n"+roster)
-	}
-
-	if memory := b.memoryPrompt(ctx, msg, question); memory != "" {
-		parts = append(parts, memory)
+	if card := b.cardPrompt(ctx, msg); card != "" {
+		parts = append(parts, card)
 	}
 
 	parts = append(parts, "Вопрос: "+question)
 	return strings.Join(parts, "\n\n")
 }
 
-// rosterPrompt отдаёт компактный список участников чата: модели нужно видеть
-// имена/username/ID, чтобы сопоставлять «хайзе»/«мистер ю» с участниками.
-func (b *Bot) rosterPrompt(ctx context.Context, msg *models.Message) string {
-	if b.deps.Memory == nil || msg == nil {
+// cardPrompt отдаёт только статичную карточку автора сообщения: кто спрашивает.
+// Без поиска по тексту вопроса, выводов и недавних реплик — иначе новая команда
+// читается как продолжение прошлого разговора.
+func (b *Bot) cardPrompt(ctx context.Context, msg *models.Message) string {
+	if b.deps.Memory == nil || msg == nil || msg.From == nil || msg.From.IsBot {
 		return ""
 	}
-	refs := b.deps.Memory.Roster(ctx, msg.Chat.ID)
-	if len(refs) == 0 {
-		return ""
-	}
-	lines := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		lines = append(lines, "- "+ref.Label)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// memoryPrompt подмешивает долговременную память об авторе сообщения и о том,
-// кому ответили. Если память выключена или пуста, блок не добавляется.
-func (b *Bot) memoryPrompt(ctx context.Context, msg *models.Message, question string) string {
-	if b.deps.Memory == nil || msg == nil {
-		return ""
-	}
-
-	refs := make([]honcho.PeerRef, 0, 4)
-	seen := make(map[string]bool, 4)
-	add := func(from *models.User) {
-		if from == nil || from.IsBot {
-			return
-		}
-		id := strconv.FormatInt(from.ID, 10)
-		if seen[id] {
-			return
-		}
-		seen[id] = true
-		refs = append(refs, honcho.PeerRef{ID: id, Label: userLabel(from)})
-	}
-	addMention := func(username string, user *models.User) {
-		if user != nil {
-			add(user)
-			return
-		}
-		username = strings.TrimSpace(strings.TrimPrefix(username, "@"))
-		if username == "" {
-			return
-		}
-		if botUser := b.botUsername(); botUser != "" && strings.EqualFold(username, botUser) {
-			return
-		}
-		resolveCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		id := b.deps.Memory.Resolve(resolveCtx, msg.Chat.ID, username)
-		cancel()
-		if id == "" || seen[id] {
-			return
-		}
-		seen[id] = true
-		refs = append(refs, honcho.PeerRef{ID: id, Label: "@" + username})
-	}
-
-	add(msg.From)
-	if msg.ReplyToMessage != nil {
-		add(msg.ReplyToMessage.From)
-	}
-
-	text := messageText(msg)
-	entities := append([]models.MessageEntity{}, msg.Entities...)
-	entities = append(entities, msg.CaptionEntities...)
-	for _, entity := range entities {
-		switch entity.Type {
-		case models.MessageEntityTypeTextMention:
-			addMention("", entity.User)
-		case models.MessageEntityTypeMention:
-			addMention(entityText(text, entity), nil)
-		}
-	}
-	// Запасной путь: Telegram иногда не присылает entities, но @username в тексте есть.
-	for _, match := range mentionPattern.FindAllString(text, -1) {
-		addMention(match, nil)
-	}
-	// Настроенные прозвища («мистер ю», «хайзе»): подмешиваем память адресата
-	// даже если модель не сопоставила прозвище с участником.
-	for _, ref := range b.deps.Memory.Mentioned(msg.Chat.ID, text) {
-		if seen[ref.ID] {
-			continue
-		}
-		seen[ref.ID] = true
-		refs = append(refs, ref)
-	}
-
-	return b.deps.Memory.Prompt(ctx, msg.Chat.ID, refs, question)
-}
-
-// entityText вырезает фрагмент сообщения по entity (offset/length в UTF-16).
-func entityText(text string, entity models.MessageEntity) string {
-	units := utf16.Encode([]rune(text))
-	if entity.Offset < 0 || entity.Length <= 0 || entity.Offset+entity.Length > len(units) {
-		return ""
-	}
-	return string(utf16.Decode(units[entity.Offset : entity.Offset+entity.Length]))
+	return b.deps.Memory.Card(ctx, msg.Chat.ID, honcho.PeerRef{
+		ID:    strconv.FormatInt(msg.From.ID, 10),
+		Label: userLabel(msg.From),
+	})
 }
 
 // quotedReply описывает сообщение, на которое ответили, и его автора.
