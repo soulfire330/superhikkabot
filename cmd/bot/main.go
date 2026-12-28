@@ -164,8 +164,9 @@ func main() {
 		},
 	)
 
+	// Firecrawl локальный: прямой клиент, прокси LLM его не затрагивает.
 	crawl := firecrawl.New(cfg.Firecrawl.BaseURL, cfg.Firecrawl.APIKey).
-		WithHTTPClient(contentHTTP(45 * time.Second))
+		WithHTTPClient(&http.Client{Timeout: 45 * time.Second})
 	digestClient := digest.New(
 		llm.New(cfg.LLM.URL, cfg.LLM.APIKey, cfg.LLM.Model).
 			WithHTTPClient(contentHTTP(2*time.Minute)).
